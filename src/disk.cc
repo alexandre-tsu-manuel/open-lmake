@@ -389,13 +389,19 @@ namespace Disk {
 			action.sync_guard->update(src) ;
 			action.sync_guard->change(dst) ;
 		}
-		int retried = false ;
+		int     retried = false ;
+		uint8_t n_busy  = 0     ;
 	Retry :
 		int rc = ::renameat( src.at , src.file.c_str() , dst.at , dst.file.c_str() ) ;
 		if (rc!=0) {
 			if ( errno==ENOENT && !retried && action.mk_dir ) {
 				dir_guard( dst , action ) ;                     // hope error is due to destination (else penalty is just retrying once, not a big deal)
 				retried = true ;
+				goto Retry ;
+			}
+			if ( errno==EBUSY && n_busy<10 ) {                  // seen on BeeGFS : renaming a file to another dir right after it has been closed is transiently refused
+				Delay(0.001*(1<<n_busy)).sleep_for() ;          // 1ms, 2ms, ... ~1s overall, a few ms are enough in practice
+				n_busy++ ;
 				goto Retry ;
 			}
 			throw cat("cannot rename (",StrErr(),") ",src," into ",dst) ;
