@@ -30,11 +30,11 @@
 	X( mknod             , MKNOD     , -1 , 0   , -1 ,-1   ,  1 , -1  , -1 , 1                     ) \
 	X( mknodat           , MKNOD     ,  0 , 1   , -1 ,-1   ,  2 , -1  , -1 , 1                     ) \
 	X( mount             , FORBIDDEN , -1 , 1   , -1 ,-1   , -1 , -1  , -1 , 0                     ) \
-	X( move_mount        , FORBIDDEN ,  0 , 1   ,  2 , 3   , -1 , -1  , -1 , 0                     ) \
+	X( move_mount        , FORBIDDEN ,  0 , 1   ,  2 , 3   , -1 ,  4  , -1 , 0                     ) \
 	X( name_to_handle_at , PATH      ,  0 , 1   , -1 ,-1   , -1 ,  4  , -1 , EBPF_SC_MAY_FOLLOW    ) \
-	X( open              , OPEN      , -1 , 0   , -1 ,-1   ,  2 , -1  , -1 , 0                     ) /* no_follow is processed specially                            */ \
+	X( open              , OPEN      , -1 , 0   , -1 ,-1   ,  2 ,  1  , -1 , 0                     ) /* no_follow is processed specially                            */ \
 	X( openat            , OPEN      ,  0 , 1   , -1 ,-1   ,  3 ,  2  , -1 , 0                     ) /* .                                                           */ \
-	X( openat2           , OPEN2     ,  0 , 1   , -1 ,-1   ,  3 ,  2  , -1 , 0                     ) /* flags is actually how                                       */ \
+	X( openat2           , OPEN2     ,  0 , 1   , -1 ,-1   , -1 ,  2  , -1 , 0                     ) /* flags is actually how and includes mode                     */ \
 	X( open_tree         , FORBIDDEN ,  0 , 1   , -1 ,-1   , -1 ,  2  , -1 , EBPF_SC_MAY_NO_FOLLOW ) \
 	X( open_tree_attr    , FORBIDDEN ,  0 , 1   , -1 ,-1   , -1 ,  2  , -1 , EBPF_SC_MAY_NO_FOLLOW ) \
 	X( readdir           , READDIR   ,  0 ,-1   , -1 ,-1   , -1 , -1  , -1 , 0                     ) \
@@ -43,7 +43,7 @@
 	X( rmdir             , PATH      , -1 , 0   , -1 ,-1   , -1 , -1  , -1 , 1                     ) \
 	X( rename            , RENAME    , -1 , 0   , -1 , 1   , -1 , -1  , -1 , 1                     ) \
 	X( renameat          , RENAME    ,  0 , 1   ,  2 , 3   , -1 , -1  , -1 , 1                     ) \
-	X( renameat2         , RENAME    ,  0 , 1   ,  2 , 3   , -1 ,  3  , -1 , 1                     ) \
+	X( renameat2         , RENAME    ,  0 , 1   ,  2 , 3   , -1 ,  4  , -1 , 1                     ) \
 	X( stat              , STAT      , -1 , 0   , -1 ,-1   , -1 , -1  , -1 , 0                     ) \
 	X( stat64            , STAT      , -1 , 0   , -1 ,-1   , -1 , -1  , -1 , 0                     ) \
 	X( fstatat64         , STAT      ,  0 , 1   , -1 ,-1   , -1 ,  3  , -1 , EBPF_SC_MAY_NO_FOLLOW ) \
@@ -55,11 +55,11 @@
 	X( oldlstat          , STAT      , -1 , 0   , -1 ,-1   , -1 , -1  , -1 , 1                     ) \
 	X( statfs            , PATH      , -1 , 0   , -1 ,-1   , -1 , -1  , -1 , 0                     ) \
 	X( statfs64          , PATH      , -1 , 0   , -1 ,-1   , -1 , -1  , -1 , 0                     ) \
-	X( symlink           , UPDATE    , -1 , 1   , -1 ,-1   , -1 , -1  , -1 , 1                     ) \
-	X( symlinkat         , UPDATE    ,  1 , 2   , -1 ,-1   , -1 , -1  , -1 , 1                     ) \
+	X( symlink           , MKNOD     , -1 , 1   , -1 ,-1   , -1 , -1  , -1 , 1                     ) \
+	X( symlinkat         , MKNOD     ,  1 , 2   , -1 ,-1   , -1 , -1  , -1 , 1                     ) \
 	X( truncate          , UPDATE    , -1 , 0   , -1 ,-1   , -1 , -1  , -1 , 0                     ) \
 	X( umount            , FORBIDDEN , -1 , 0   , -1 ,-1   , -1 , -1  , -1 , 0                     ) \
-	X( umount2           , FORBIDDEN , -1 , 0   , -1 ,-1   , -1 , -1  , -1 , 0                     ) \
+	X( umount2           , FORBIDDEN , -1 , 0   , -1 ,-1   , -1 ,  1  , -1 , 0                     ) \
 	X( unlink            , UNLINK    , -1 , 0   , -1 ,-1   , -1 , -1  , -1 , 1                     ) \
 	X( unlinkat          , UNLINK    ,  0 , 1   , -1 ,-1   , -1 ,  2  , -1 , 1                     ) \
 	X( utime             , PATH      , -1 , 0   , -1 ,-1   , -1 , -1  , -1 , 0                     ) \

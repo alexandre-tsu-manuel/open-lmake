@@ -17,10 +17,11 @@ struct AutodepEbpf {
 		// cxtors & co
 		void init(Gather&) ;
 		// services
-		void handle_event( EbpfDaemon::ThreadCtx const& , EbpfEventHdr const& , EbpfDaemon::Path const& file ) ;
+		void handle_event( EbpfDaemon::ThreadCtx const& , EbpfEventHdr const& , ::string const& file ) ;
 	private :
-	::pair_s<bool/*in_repo*/> _mk_real( EbpfDaemon::ThreadCtx const& , EbpfEventHdr const& , EbpfDaemon::Path const& ) ;
-	Disk::FileInfo            _mk_info(                                EbpfEventHdr const& , ::string const& ={}     ) ;
+		void                      _handle_hdr( EbpfDaemon::ThreadCtx const& , EbpfEventHdr const& , ::string const& file , bool is_dst ) ;
+		::pair_s<bool/*in_repo*/> _mk_real   ( EbpfDaemon::ThreadCtx const& , EbpfEventHdr const& , ::string const& file               ) ;
+		Disk::FileInfo            _mk_info   (                                EbpfEventHdr const& , ::string const& file               ) ;
 		// data
 		Gather*     _gather = nullptr ;
 		RealPathEnv _rpe    ;

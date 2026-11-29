@@ -439,6 +439,7 @@ namespace Engine {
 		Special special    () const { return rule()->special                             ; }
 		bool    has_targets() const { return SpecialAttrs[+special()].second.has_targets ; }
 		bool    is_dep     () const { return special()==Special::Dep                     ; }
+		bool    match_ok   () const { return match_gen>=Rule::s_match_gen                ; }
 		//
 		RuleCrc            rule_crc    () const {                                      return RuleCrc(rule_crc_idx)                              ; }
 		Node             & last_asking ()       { SWEAR( has_targets() , special() ) ; return                 _if_plain.last_asking              ; }

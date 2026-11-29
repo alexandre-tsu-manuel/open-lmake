@@ -39,10 +39,6 @@ typedef uint16_t EbpfFlags  ;
 #define EBPF_AT_REMOVEDIR        0x200
 #define EBPF_AT_SYMLINK_FOLLOW   0x400
 #define EBPF_AT_SYMLINK_NOFOLLOW 0x100
-#define EBPF_EAGAIN               11
-#define EBPF_EINTR                 4
-#define EBPF_EISDIR               21
-#define EBPF_ENOENT                2
 #define EBPF_NAME_MAX             255
 #define EBPF_O_ACCMODE           000000003
 #define EBPF_O_CREAT             000000100
@@ -75,10 +71,6 @@ typedef uint16_t EbpfFlags  ;
 	static_assert( EBPF_AT_REMOVEDIR        == AT_REMOVEDIR        ) ;
 	static_assert( EBPF_AT_SYMLINK_FOLLOW   == AT_SYMLINK_FOLLOW   ) ;
 	static_assert( EBPF_AT_SYMLINK_NOFOLLOW == AT_SYMLINK_NOFOLLOW ) ;
-	static_assert( EBPF_EAGAIN              == EAGAIN              ) ;
-	static_assert( EBPF_EINTR               == EINTR               ) ;
-	static_assert( EBPF_EISDIR              == EISDIR              ) ;
-	static_assert( EBPF_ENOENT              == ENOENT              ) ;
 	static_assert( EBPF_NAME_MAX            == NAME_MAX            ) ;
 	static_assert( EBPF_O_ACCMODE           == O_ACCMODE           ) ;
 	static_assert( EBPF_O_CREAT             == O_CREAT             ) ;
@@ -121,10 +113,6 @@ typedef uint16_t EbpfFlags  ;
 	#define AT_REMOVEDIR        EBPF_AT_REMOVEDIR
 	#define AT_SYMLINK_FOLLOW   EBPF_AT_SYMLINK_FOLLOW
 	#define AT_SYMLINK_NOFOLLOW EBPF_AT_SYMLINK_NOFOLLOW
-	#define EAGAIN              EBPF_EAGAIN
-	#define EINTR               EBPF_EINTR
-	#define EISDIR              EBPF_EISDIR
-	#define ENOENT              EBPF_ENOENT
 	#define NAME_MAX            EBPF_NAME_MAX
 	#define O_ACCMODE           EBPF_O_ACCMODE
 	#define O_CREAT             EBPF_O_CREAT
@@ -193,7 +181,6 @@ enum EbpfSyscallKind {
 ,	EBPF_SC_PATH                   // just analyze PATH, no access to file
 ,	EBPF_SC_READDIR
 ,	EBPF_SC_READLINK
-,	EBPF_SC_SENSE
 ,	EBPF_SC_STAT
 ,	EBPF_SC_UNLINK
 ,	EBPF_SC_UPDATE
@@ -260,9 +247,9 @@ typedef enum {
 ,	EBPF_PROC_END              // a process has exited                  (implies EBPF_THREAD_EXIT )
 ,	EBPF_JOB_END               // job has exited
 ,	EBPF_PANIC                 // an error occurred, reason is in data
-,	EBPF_DST                   // dest for 2-files events, sent before said event
-	// path resolution
-,	EBPF_PATH_RES              // a symlink has been traversed during path resolution
+	// misc
+,	EBPF_PATH_RES              // a symlink traversed during path resolution
+,	EBPF_DST                   // dest of 2-files accesses
 	// 1-file accesses
 ,	EBPF_NOP                   // a syscall that does nothing : not reported
 ,	EBPF_EXEC
@@ -276,15 +263,15 @@ typedef enum {
 ,	EBPF_EXCHANGE
 	// aliases
 ,	EBPF_HAS_DATA = EBPF_PANIC // < EBPF_HAS_DATA means event has only hdr
-,	EBPF_ACCESS   = EBPF_DST   // >=EBPF_ACCESS   means disk has been accessed
 ,	EBPF_SYSCALL  = EBPF_NOP   // >=EBPF_SYSCALL  means a syscall or io_uring request has been executed
+,	EBPF_2        = EBPF_LINK  // >=EBPF_2        means a syscall or io_uring request has 2 files
 } EbpfEventKind ;
 
 typedef enum {
-	EBPF_FILE_NONE    // no info        (not emitted)
+	EBPF_FILE_NONE    // no info          (not emitted)
 ,	EBPF_FILE_UNKNOWN // file is not resolved
-,	EBPF_FILE_IGNORE  // file is simple (not emitted)
 ,	EBPF_FILE_NO_FILE // file is not regular nor sym link
+,	EBPF_FILE_EXIST   // file is     regular or  sym link
 ,	EBPF_FILE_DIR     // file is a dir (only for rename)
 ,	EBPF_FILE_LNK     // file is a sym link
 ,	EBPF_FILE_REG     // file is a regular, not executable
@@ -292,18 +279,19 @@ typedef enum {
 } EbpfFileKind ;
 
 typedef enum {
-	EBPF_F_STOPPED = 1<<0                                          // thread was stopped and must be continued by userland after analysis
+	EBPF_F_STOPPED = 1<<0                                                                // thread was stopped and must be continued by userland after analysis
 	// only for accesses
-,	EBPF_F_CANON     = 1<<1                                        // file is canonic
-,	EBPF_F_DEP_LNK   = 1<<2                                        // access dep as readlink
-,	EBPF_F_DEP_REG   = 1<<3                                        // access dep as open
-,	EBPF_F_DEP_STAT  = 1<<4                                        // sense dep existence
-,	EBPF_F_NO_FOLLOW = 1<<5                                        // only for EBPF_FILE_UNKNOWN, trailing symlink is not followed
+,	EBPF_F_CANON     = 1<<1                                                              // file is canonic
+,	EBPF_F_DEP_LNK   = 1<<2                                                              // access dep as readlink
+,	EBPF_F_DEP_REG   = 1<<3                                                              // access dep as open
+,	EBPF_F_DEP_STAT  = 1<<4                                                              // sense dep existence
+,	EBPF_F_NO_FOLLOW = 1<<5                                                              // only for EBPF_FILE_UNKNOWN, trailing symlink is not followed
 ,	EBPF_F_OK        = 1<<6
-,	EBPF_F_SEEN_LNK  = 1<<7                                        // a symlink has been followed during path resolution
-,	EBPF_F_SEEN_PROC = 1<<8                                        // a symlink has been followed in /proc, care must be taken in case it is /proc/self or /proc/thread-self
+,	EBPF_F_SEEN_LNK  = 1<<7                                                              // a symlink has been followed during path resolution
+,	EBPF_F_SEEN_PROC = 1<<8                                                              // a symlink has been followed in /proc, care must be taken in case it is /proc/self or /proc/thread-self
 	// aliases
-,	EBPF_F_DEP_ALL = EBPF_F_DEP_LNK|EBPF_F_DEP_REG|EBPF_F_DEP_STAT // access all aspects of dep, such as with stat
+,	EBPF_F_DEP_ALL      = EBPF_F_DEP_LNK|EBPF_F_DEP_REG|EBPF_F_DEP_STAT                  // access all aspects of dep, such as with stat
+,	EBPF_F_SYSCALL_WIDE = EBPF_F_STOPPED|EBPF_F_OK     |EBPF_F_SEEN_LNK|EBPF_F_SEEN_PROC
 } EbpfFlag ;
 
 typedef struct {
@@ -340,6 +328,8 @@ static inline bool _open_do_write (int flags) { return !(flags&O_PATH     ) && (
 
 // only necessary on ebpf side, but must be published as skeleton will refer it
 typedef struct {
+	uint64_t      fnv_seed1  ; // intialized to a random value at start of job
+	uint64_t      fnv_seed2  ; // intialized to a random value at start of job
 	volatile bool overflow   ; // true if an event could not be reported
 	bool          readdir_ok ;
 } JobInfo ;

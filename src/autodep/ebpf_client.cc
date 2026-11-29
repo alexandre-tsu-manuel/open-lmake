@@ -115,7 +115,8 @@ namespace EbpfDaemon {
 		_magic_req(req) ;
 	}
 
-	Path::Path( EbpfRootId ri , ::string_view data ) : root_id{ri} {
+	::string RingBufBase::s_mk_path(::string_view data) {
+		::string path ;
 		for (;;) {
 			size_t pos = data.rfind('\0') ;
 			path.append(data.substr(pos+1)) ;
@@ -123,12 +124,13 @@ namespace EbpfDaemon {
 			path.push_back('/') ;
 			data = data.substr(0,pos) ;
 		}
+		return path ;
 	}
 
-	void RingBufBase::s_add_root( EbpfRootId root_id , ::string const& root ) {
+	void RingBufBase::s_add_root( EbpfRootId root_id , ::string const& root , bool add_uphill ) {
 		if (!root.empty()) {
 			if (root[0]!='/'    ) throw "cannot add relative root"s ;
-			if (root.back()=='/') return s_add_root( root_id , root.substr(0,root.size()-1) ) ;
+			if (root.back()=='/') return s_add_root( root_id , root.substr(0,root.size()-1) , add_uphill ) ;
 		}
 		EbpfMagicReq req ;
 		req.magic        = EBPF_MAGIC_VAL  ;                                // compulsery for req to be recognized
@@ -137,6 +139,7 @@ namespace EbpfDaemon {
 		for( ::string d=root ;; d=d.substr(0,d.rfind('/')) ) {              // super-dir of root dirs must be registered as well
 			req.root.fd = ::open( d.empty()?"/":d.c_str() , O_DIRECTORY ) ; // dont close to maintain its dentry live in kernel
 			_magic_req( req , d ) ;
+			if ( !add_uphill                                               ) break ;
 			if ( root_id!=EBPF_ROOT_ID_SUPER && root_id<EBPF_ROOT_ID_PLAIN ) break ;
 			if ( d.empty()                                                 ) break ;
 			req.root.root_id = EBPF_ROOT_ID_SUPER ;

@@ -217,14 +217,15 @@ namespace Engine {
 		//
 		// remove old targets
 		for( Target t : targets() ) {
+			SWEAR( t->match_ok() , t->match_gen,Rule::s_match_gen ) ; // cannot call t->set_buildable() from other ancillary threads, so set_buildable must have been called beforehand
+			//
 			bool          incremental = t.tflags[Tflag::Incremental] && (!t.tflags[Tflag::Target]||!no_incremental) ;
 			FileActionTag fat         = {}/*garbage*/                                                               ;
-			t->set_buildable() ;
-			if      (  t->crc==Crc::None                            ) fat = FileActionTag::None           ; // nothing to wash
-			else if (  t->is_src()                                  ) fat = FileActionTag::Src            ; // dont touch sources, not even integrity check
-			else if ( +t->polluted       && t.tflags[Tflag::Target] ) fat = FileActionTag::UnlinkPolluted ; // wash     polluted targets
-			else if ( +t->polluted       && !incremental            ) fat = FileActionTag::UnlinkPolluted ; // wash     polluted non-incremental
-			else if (                       !incremental            ) fat = FileActionTag::Unlink         ; // wash non-polluted non-incremental
+			if      (  t->crc==Crc::None                            ) fat = FileActionTag::None           ;           // nothing to wash
+			else if (  t->is_src()                                  ) fat = FileActionTag::Src            ;           // dont touch sources, not even integrity check
+			else if ( +t->polluted       && t.tflags[Tflag::Target] ) fat = FileActionTag::UnlinkPolluted ;           // wash     polluted targets
+			else if ( +t->polluted       && !incremental            ) fat = FileActionTag::UnlinkPolluted ;           // wash     polluted non-incremental
+			else if (                       !incremental            ) fat = FileActionTag::Unlink         ;           // wash non-polluted non-incremental
 			else                                                      fat = FileActionTag::Uniquify       ;
 			//
 			FileAction fa { .tag=fat , .tflags=t.tflags , .crc=t->crc , .sig=t->sig.sig } ;
@@ -1227,28 +1228,28 @@ namespace Engine {
 			msg_stderr = me ;
 			trace("no_rsrcs",ri) ;
 		}
-		if (+early_deps) {                                   // fast path : no need to parse early_deps
+		if (+early_deps) {                                                  // fast path : no need to parse early_deps
 			::uset<Node> new_early_deps ;
 			for( auto& [dn,dd] : early_deps ) {
 				Node d { New , dn } ; d->set_buildable() ;
 				dd.dflags &= ~Dflag::Full ;
 				new_early_deps.insert(d) ;
 			}
-			if (+new_early_deps) {                           // fast path : no need to parse deps
+			if (+new_early_deps) {                                          // fast path : no need to parse deps
 				for( Dep const& d : deps ) {
 					if (!new_early_deps) break ;
 					new_early_deps.erase(d) ;
 				}
 				if (+new_early_deps) {
 					::vector<Dep>        new_deps  ;
-					::umap<Node,NodeIdx> seen_deps ;         // map node to index in new_deps
+					::umap<Node,NodeIdx> seen_deps ;                        // map node to index in new_deps
 					trace("new_rsrcs_deps",new_early_deps) ;
 					for( auto& [dn,dd] : early_deps ) {
 						Node d { New , dn } ; d->set_buildable() ;
 						dd.dflags &= ~Dflag::Full ;
 						if (seen_deps.try_emplace(d,new_deps.size()).second) new_deps.emplace_back( d , dd ) ;
 					}
-					for( Dep const& d  : deps )              // changing resources does not change job execution : keep old Full deps, as these are the ones that impact targets
+					for( Dep const& d  : deps )                             // changing resources does not change job execution : keep old Full deps, as these are the ones that impact targets
 						if ( d.dflags[Dflag::Full] ) {
 							auto it_inserted = seen_deps.try_emplace(d,new_deps.size()) ;
 							if ( it_inserted.second ) new_deps.push_back(d) ;
@@ -1267,11 +1268,11 @@ namespace Engine {
 			return { false/*mabe_new_deps*/ , false/*triggered*/ } ;
 		}
 		//
-		ri.inc_wait() ;                                      // set before calling submit call back as in case of flash execution, we must be clean
+		ri.inc_wait() ;                                                     // set before calling submit call back as in case of flash execution, we must be clean
 		ri.set_step(Step::Queued,job) ;
 		backend = submit_rsrcs_attrs.backend ;
 		if (!has_upload(req->cache_method)) cache_idx1 = 0 ;
-		bool rsrcs_done = false ;                            // for trace only
+		bool rsrcs_done = false ;                                           // for trace only
 		try {
 			Tokens1 tokens1_ = submit_rsrcs_attrs.tokens1() ;
 			SubmitInfo si {
@@ -1284,15 +1285,16 @@ namespace Engine {
 			,	.timeout    =        submit_rsrcs_attrs.timeout
 			,	.tokens1    =        tokens1_
 			} ;
-			estimate_stats(tokens1_) ;                       // refine estimate with best available info just before submitting
-			rsrcs_done = true ;                              // for trace only
+			if (!match_ok()) for( Node t : targets() ) t->set_buildable() ; // necessary as pre_actions require set_buildable called on targets as they must be called from main thread
+			estimate_stats(tokens1_) ;                                      // refine estimate with best available info just before submitting
+			rsrcs_done = true ;                                             // for trace only
 			//       vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
 			Backend::s_submit( backend , +job , +req , ::move(si) , ::move(submit_rsrcs_attrs.rsrcs) ) ;
 			//       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-			for( Node t : targets() ) t->busy = true ;       // make targets busy once we are sure job is submitted
+			for( Node t : targets() ) t->busy = true ;                      // make targets busy once we are sure job is submitted
 		} catch (::string const& e) {
 			trace("early_err",STR(rsrcs_done),e) ;
-			ri.dec_wait() ;                                  // restore n_wait as we prepared to wait
+			ri.dec_wait() ;                                                 // restore n_wait as we prepared to wait
 			ri.set_step(Step::None,job) ;
 			status = Status::EarlyError ;
 			req->audit_job ( Color::Err  , "failed" , job ) ;

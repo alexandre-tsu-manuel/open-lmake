@@ -35,19 +35,11 @@ namespace EbpfDaemon {
 	/**/   std::string get_file_name(std::string const& sfx) ;
 	inline std::string get_sock_name(                      ) { return get_file_name("sock") ; }
 
-	struct Path {
-		// cxtors & co
-		Path() = default ;
-		Path( EbpfRootId , std::string_view ) ;
-		bool operator+() const { return root_id || !path.empty() ; }
-		bool operator!() const { return !+*this                  ; }
-		// data
-		EbpfRootId  root_id = 0  ;
-		std::string path    = {} ;
-	} ;
 	struct RingBufBase {
-		static void s_start_job(                                 ) ;                            // called by top level job thread
-		static void s_add_root ( EbpfRootId , std::string const& ) ;                            // called from tracer
+		static void s_start_job(                                                        ) ;     // called by top level job thread
+		static void s_add_root ( EbpfRootId , std::string const& , bool add_uphill=true ) ;     // called from tracer
+		// statics
+		std::string s_mk_path(std::string_view) ;
 	public :
 		// cxtors & co
 		RingBufBase(                  ) = default ;
@@ -70,8 +62,10 @@ namespace EbpfDaemon {
 	} ;
 
 	struct ThreadCtx {
-		pid_t pid = 0 ;
-		pid_t tid = 0 ;
+		pid_t        pid      = 0  ;
+		pid_t        tid      = 0  ;
+		EbpfEventHdr dst_hdr  = {} ;
+		std::string  dst_path = {} ;
 	} ;
 
 	template<class Consumer> struct RingBuf : RingBufBase {
@@ -110,23 +104,33 @@ namespace EbpfDaemon {
 			//
 			EbpfEventHdr const& hdr = *static_cast<EbpfEventHdr const*>(data) ;
 			switch (hdr.kind) {
-				case EBPF_NONE      : throw "empty event"s ;    // EBPF_NONE messages should have been filtered out
 				case EBPF_JOB_START : _started = true ; break ;
 				case EBPF_JOB_END   :  _done   = true ; break ;
 				default             : ;
 			}
-			if (!_started) return ;                             // in case ring buffer is recycled, there may be scories from previous job
-			if (_done    ) return ;                             // in case of multi-threads/multi-process, there may be scories after the top-level process as exited
+			if (!_started) return ;                                                       // in case ring buffer is recycled, there may be scories from previous job
+			if (_done    ) return ;                                                       // in case of multi-threads/multi-process, there may be scories after the top-level process as exited
 			switch (hdr.kind) {
 				case EBPF_JOB_START    :
 				case EBPF_PROC_START   :
 				case EBPF_THREAD_START : if ( !_ctxs.insert({ hdr.key , {hdr.start.pid,hdr.start.tid} }).second ) throw "double thread start"s ; break ;
 				default                : ;
 			}
-			ThreadCtx & ctx = _ctxs.at(hdr.key) ;
+			ThreadCtx& ctx = _ctxs.at(hdr.key) ;
 			if (hdr.kind>=EBPF_HAS_DATA) {
-				Path path { hdr.root_id , { static_cast<const char*>(data)+sizeof(EbpfEventHdr) , sz-sizeof(EbpfEventHdr) } } ;
-				consumer.handle_event( ctx , hdr , path ) ;
+				std::string path = s_mk_path({ static_cast<const char*>(data)+sizeof(EbpfEventHdr) , sz-sizeof(EbpfEventHdr) }) ;
+				if (hdr.kind==EBPF_DST) {
+					ctx.dst_hdr  =           hdr   ;
+					ctx.dst_path = std::move(path) ;
+				} else {
+					if (hdr.kind>=EBPF_2) {
+						ctx.dst_hdr.kind             = hdr.kind                      ;
+						ctx.dst_hdr.flags           |= hdr.flags&EBPF_F_SYSCALL_WIDE ;
+						ctx.dst_hdr.access.stamp_ns  = hdr.access.stamp_ns           ;
+					}
+					consumer.handle_event( ctx , hdr , path ) ;
+					ctx.dst_hdr.kind = EBPF_NONE ;
+				}
 			}
 			switch (hdr.kind) {
 				case EBPF_JOB_END    :

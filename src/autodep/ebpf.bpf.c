@@ -44,7 +44,8 @@
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
 #include <bpf/bpf_core_read.h>
-#include <sys/syscall.h>       // for SYS_* macros
+#include <errno.h>
+#include <sys/syscall.h> // for SYS_* macros
 
 #include "sys_config.h"
 
@@ -117,8 +118,10 @@ typedef struct {
 	bool      is_tracer    ;                          // true for tracer that launches job
 	bool      is_job       ;                          // true for root thread of job
 	bool      disabled     ;                          // autodep is disabled for this thread (not inherited)
+	bool      need_stop    ;
 	uint8_t   last_lnk_loc ;                          // enum Loc
 	bool      seen_proc    ;
+	bool      dst_reported ;                          // true if dest has already been reported
 	uint16_t  file_len     ;                          // len of file name in ev
 	EbpfEvent ev           ;                          // event being built, off-stack as it is large
 } Task ;
@@ -130,8 +133,8 @@ struct {                                              // state of the traced thr
 } tasks SEC(".maps") ;
 
 typedef struct {
-	uint64_t is_dentry ;                        // actually a bool, but we want no padding
-	uint64_t val       ;
+	uint64_t val1 ;                             // if 1 : val is a dentry
+	uint64_t val2 ;
 } RootKey ;
 typedef struct {
 	__uint( type        , BPF_MAP_TYPE_HASH ) ;
@@ -139,9 +142,9 @@ typedef struct {
 	__uint( map_flags   , BPF_F_NO_PREALLOC ) ;
 	__type( key         , RootKey           ) ;
 	__type( value       , uint64_t          ) ; // value is either a RootId (if key.is_dentry) or a bool/*repo/src_dir vs super-dir*/ (if !key.is_dentry)
-} RootTab ;
-static __always_inline RootKey _mk_key1(struct dentry* de) { RootKey key = { true /*is_dentry*/ , (uint64_t)de } ; return key ; }
-static __always_inline RootKey _mk_key2(uint64_t       h ) { RootKey key = { false/*.        */ ,           h  } ; return key ; }
+} RootTab ; //!                                                                        val1      val2
+static __always_inline RootKey _mk_key1( struct dentry* de         ) { RootKey key = { 1       , (uint64_t)de } ; return key ; }
+static __always_inline RootKey _mk_key2( uint64_t h1 , uint64_t h2 ) { RootKey key = { h1&~0x1 ,           h2 } ; return key ; } // ensure no collision with dentry keys
 
 RootTab root_tab SEC(".maps") ;
 struct {
@@ -155,17 +158,68 @@ struct {
 // utils
 //
 
-#define HAS_FIELD(s,f) bpf_core_field_exists(((struct s*)0)->f)
-
-static __always_inline bool _is_ok(long ret) {
-	return (unsigned long)ret<=(unsigned long)-4096 ; // negative values -4095 to -1 are error codes
+static __always_inline void _fill_args( bool is_32 , uint64_t args[6] , struct pt_regs* regs ) {
+	#if defined(TARGET_ARCH_x86_64)
+		if (is_32) {
+			args[0] = BPF_CORE_READ(regs,bx) ;
+			args[1] = BPF_CORE_READ(regs,cx) ;
+			args[2] = BPF_CORE_READ(regs,dx) ;
+			args[3] = BPF_CORE_READ(regs,si) ;
+			args[4] = BPF_CORE_READ(regs,di) ;
+			args[5] = BPF_CORE_READ(regs,bp) ;
+		} else {
+			args[0] = BPF_CORE_READ(regs,di ) ;
+			args[1] = BPF_CORE_READ(regs,si ) ;
+			args[2] = BPF_CORE_READ(regs,dx ) ;
+			args[3] = BPF_CORE_READ(regs,r10) ;
+			args[4] = BPF_CORE_READ(regs,r8 ) ;
+			args[5] = BPF_CORE_READ(regs,r9 ) ;
+		}
+	#elif defined(TARGET_ARCH_aarch64)
+		args[0] = BPF_CORE_READ(regs,regs[0]) ;
+		args[1] = BPF_CORE_READ(regs,regs[1]) ;
+		args[2] = BPF_CORE_READ(regs,regs[2]) ;
+		args[3] = BPF_CORE_READ(regs,regs[3]) ;
+		args[4] = BPF_CORE_READ(regs,regs[4]) ;
+		args[5] = BPF_CORE_READ(regs,regs[5]) ;
+	#elif defined(TARGET_ARCH_arm)
+		args[0] = BPF_CORE_READ(regs,uregs[0]) ;
+		args[1] = BPF_CORE_READ(regs,uregs[1]) ;
+		args[2] = BPF_CORE_READ(regs,uregs[2]) ;
+		args[3] = BPF_CORE_READ(regs,uregs[3]) ;
+		args[4] = BPF_CORE_READ(regs,uregs[4]) ;
+		args[5] = BPF_CORE_READ(regs,uregs[5]) ;
+	#elif defined(TARGET_ARCH_s390x) || defined(TARGET_ARCH_s390)
+		args[0] = BPF_CORE_READ(regs,gprs[2]) ;
+		args[1] = BPF_CORE_READ(regs,gprs[3]) ;
+		args[2] = BPF_CORE_READ(regs,gprs[4]) ;
+		args[3] = BPF_CORE_READ(regs,gprs[5]) ;
+		args[4] = BPF_CORE_READ(regs,gprs[6]) ;
+		args[5] = BPF_CORE_READ(regs,gprs[7]) ;
+	#else
+		#error "unsupported architecture"
+	#endif
+	if (is_32) {
+		args[0] = (uint32_t)args[0] ;
+		args[1] = (uint32_t)args[1] ;
+		args[2] = (uint32_t)args[2] ;
+		args[3] = (uint32_t)args[3] ;
+		args[4] = (uint32_t)args[4] ;
+		args[5] = (uint32_t)args[5] ;
+	}
 }
 
-static __always_inline bool _is_retry(long ret) {
-	if ( ret==-EAGAIN                             ) return true  ;
-	if ( ret==-EINTR                              ) return true  ;
-	if ( -ERESTART_MAX<=ret && ret<=-ERESTART_MIN ) return true  ;
-	/**/                                            return false ;
+#define HAS_FIELD(s,f) bpf_core_field_exists(((struct s*)0)->f)
+
+static __always_inline bool _is_ok(long rc) {
+	return (unsigned long)rc<(unsigned long)-4096 ; // negative values -4095 to -1 are error codes, -4096 is never used to denote a rc
+}
+
+static __always_inline bool _is_retry(long rc) {
+	if ( rc==-EAGAIN                            ) return true  ;
+	if ( rc==-EINTR                             ) return true  ;
+	if ( -ERESTART_MAX<=rc && rc<=-ERESTART_MIN ) return true  ;
+	/**/                                          return false ;
 }
 
 static __always_inline bool _is_dir(uint32_t mode) {
@@ -202,10 +256,48 @@ static __always_inline struct dentry* dentry_from_fd( struct task_struct* t , in
 	return BPF_CORE_READ( f , f_path.dentry ) ;
 }
 
-static __always_inline void _process_open_flags( EbpfEvent* ev , int flags ) {
+static __always_inline void _handle_err( EbpfEvent* ev , int rc , bool expect_exist ) {         // expect_exist is valid only if flgs&EBPF_F_DEP_STAT
+	if (_is_ok(rc)) {
+		ev->hdr.flags |= EBPF_F_OK ;
+		if ( (ev->hdr.flags&EBPF_F_DEP_STAT) && ev->hdr.file_kind==EBPF_FILE_UNKNOWN ) {
+			if (expect_exist) ev->hdr.file_kind = EBPF_FILE_EXIST   ;
+			else              ev->hdr.file_kind = EBPF_FILE_NO_FILE ;
+		}
+		return ;
+	}
+	bool update_file = ev->hdr.file_kind==EBPF_FILE_UNKNOWN && ev->hdr.kind<EBPF_2 ;            // if 2-file, dont know to which file error applies
+	// some errors tell us info on file
+	switch (rc) {
+		case   -EBADF        :
+		case   -ENOENT       :
+		case   -ENOSPC       :
+		case   -ENOTDIR      : if (update_file) ev->hdr.file_kind = EBPF_FILE_NO_FILE ; break ;
+		case   -EISDIR       : if (update_file) ev->hdr.file_kind = EBPF_FILE_DIR     ; break ;
+		case   -EBUSY        :
+		case   -EEXIST       :
+		case   -ELIBBAD      :
+		case   -ENODATA      :
+		case   -ENOEXEC      :
+		case   -EOVERFLOW    :
+		case   -ETXTBSY      : if (update_file) ev->hdr.file_kind = EBPF_FILE_EXIST   ; break ;
+		case   -E2BIG        :
+		case   -EFAULT       :
+		case   -EIO          :
+		case   -ELOOP        :
+		case   -EMFILE       :
+		case   -ENAMETOOLONG :
+		case   -ENFILE       :
+		case   -ENOMEM       :
+		case   -ENOTSUP      :                  ev->hdr.kind      = EBPF_NOP          ; break ; // these imply no file access
+		//case -EOPNOTSUPP   : ==-ENOTSUP
+		default            : ;
+	}
+}
+
+static __always_inline bool/*expect_exist*/ _process_open_flags( EbpfEvent* ev , int flags ) {
 	ev->hdr.kind = EBPF_READ ;
 	if (_open_no_follow(flags)) ev->hdr.flags |= EBPF_F_NO_FOLLOW ;
-	if (_open_dir      (flags)) return ;
+	if (_open_dir      (flags)) return false/*expect_exist*/ ;
 	if (_open_do_write(flags)) {
 		/**/                      ev->hdr.kind   = EBPF_WRITE      ;
 		if (_open_do_read(flags)) ev->hdr.flags |= EBPF_F_DEP_REG  ;
@@ -213,6 +305,7 @@ static __always_inline void _process_open_flags( EbpfEvent* ev , int flags ) {
 	} else {
 		ev->hdr.flags |= EBPF_F_DEP_ALL ; // a fstat can be performed on returned fd
 	}
+	return !(flags&O_CREAT) ;
 }
 
 // state of current thread if its accesses must be captured, i.e. it belongs to a job and executes a tracked syscall or an io_uring operation
@@ -268,38 +361,36 @@ static __always_inline uint16_t _n_dot_dots(const char* file) {
 typedef struct {
 	const char* file     ;
 	void*       root_tab ;
-	uint64_t    hash     ;
-	uint8_t     n_dots   ;                                                // number of . seen in current components (if 3, not empty, . or ..)
+	uint64_t    hash1    ;
+	uint64_t    hash2    ;
+	uint8_t     n_dots   ;                                                      // number of . seen in current components (if 3, not empty, . or ..)
 	uint8_t     loc      ;
 } LocateCtx ;
 static __always_inline void _locate_fnv_add( LocateCtx* ctx , char v ) {
-	uint64_t* hash = &ctx->hash ;
-	*hash = (*hash^v) * 0x00000100000001b3 ;                              // FNV-64 prime
+	{ uint64_t* hash = &ctx->hash1 ; *hash = (*hash^v) * 0x00000100000001b3 ; } // FNV-64 prime
+	{ uint64_t* hash = &ctx->hash2 ; *hash = (*hash^v) * 0x00000100000001b3 ; } // .
 }
 static long/*stop*/ _locate_step( uint64_t idx , void* ctx ) {
 	LocateCtx* c = ctx          ;
-	/**/                          if (idx>=PATH_MAX) idx = PATH_MAX - 1 ; // to please verifier
+	/**/                          if (idx>=PATH_MAX) idx = PATH_MAX - 1 ;       // to please verifier
 	char       v = c->file[idx] ;
-	if (!idx) {
-		c->hash   = 0xcbf29ce484222325 ;                                  // FNV-64 offset
-		c->n_dots = 3                  ;                                  // process initial /
-	}
 	switch (v) {
 		case 0   :
 		case '/' : {
 			uint8_t n_dots = c->n_dots ;
 			c->n_dots = 0 ;
 			switch (n_dots) {
-				case 0 :                                                  // empty : no update
-				case 1 : return false/*stop*/ ;                           // .     : no update
+				case 0 :                                                        // empty : no update
+				case 1 : return false/*stop*/ ;                                 // .     : no update
 				case 2 :
-					c->loc  = LOC_UNKNOWN ;                               // .. is too complex to compute hash on canonic name
-					c->hash = 0           ;
+					c->loc   = LOC_UNKNOWN ;                                    // .. is too complex to compute hash on canonic name
+					c->hash1 = 0           ;
+					c->hash2 = 0           ;
 					return true /*stop*/ ;
 				default : ;
 			}
 			if (c->root_tab) {
-				RootKey   key = _mk_key2(c->hash)                         ;
+				RootKey   key = _mk_key2(c->hash1,c->hash2)               ;
 				uint64_t* l   = bpf_map_lookup_elem( c->root_tab , &key ) ;
 				if (!l) { c->loc = LOC_EXTERN ; return true/*stop*/ ; }
 				if (*l) { c->loc = LOC_REPO   ; return true/*.   */ ; }
@@ -322,17 +413,20 @@ static long/*stop*/ _locate_step( uint64_t idx , void* ctx ) {
 	}
 	return false/*stop*/ ;
 }
-static __always_inline Loc _locate( const char* file , JobId job_id ) {
-	uint32_t  jid      = job_id                                   ;
-	void*     root_tab = bpf_map_lookup_elem( &root_tabs , &jid ) ; if (!root_tab) return LOC_UNKNOWN ;
-	LocateCtx ctx      = { .file=file , .root_tab=root_tab }      ;
+static __always_inline Loc _locate( const char* file , uint32_t job_id ) {
+	uint32_t  jid      = job_id                                                                                      ;
+	void*     root_tab = bpf_map_lookup_elem( &root_tabs , &jid )                                                    ; if (!root_tab  ) return LOC_UNKNOWN ;
+	JobInfo*  ji       = job_infos+(jid<N_JOBS?jid:0)                                                                ;                                       // please verifier
+	LocateCtx ctx      = { .file=file , .root_tab=root_tab , .hash1=ji->fnv_seed1,.hash2=ji->fnv_seed2 , .n_dots=3 } ;                                       // n_dots=3 to process initial /
 	bpf_loop( PATH_MAX , _locate_step , &ctx , 0/*flags*/ ) ;
 	return ctx.loc ;
 }
-static __always_inline uint64_t _hash(const char* file) {
-	LocateCtx ctx = { .file=file , .root_tab=0 } ;
+static __always_inline RootKey _root_key( const char* file , uint32_t job_id ) {
+	uint32_t  jid  = job_id                                                                               ;
+	JobInfo*  ji   = job_infos+(jid<N_JOBS?jid:0)                                                         ;                                                  // please verifier
+	LocateCtx ctx  = { .file=file , .root_tab=0 , .hash1=ji->fnv_seed1,.hash2=ji->fnv_seed2 , .n_dots=3 } ;                                                  // n_dots=3 to process initial /
 	bpf_loop( PATH_MAX , _locate_step , &ctx , 0/*flags*/ ) ;
-	return ctx.hash ;
+	return _mk_key2( ctx.hash1 , ctx.hash2 ) ;
 }
 
 static __always_inline pid_t _get_ptid( struct task_struct *t , bool get_pid ) {
@@ -351,58 +445,86 @@ static __always_inline pid_t _get_tid(struct task_struct *t) { return _get_ptid(
 //
 
 static __always_inline void _reset_ev(Task* tv) {
-	EbpfEvent* ev            = &tv->ev                    ;
-	uint32_t   key           = ev->hdr.key                ; // empty event, but keep this field
-	uint16_t   syscall       = ev->hdr.syscall            ; // .
-	bool       after_syscall = ev->hdr.kind>=EBPF_SYSCALL ;
+	EbpfEvent* ev      = &tv->ev         ;
+	uint32_t   key     = ev->hdr.key     ; // empty event, but keep these field
+	uint16_t   syscall = ev->hdr.syscall ; // .
+	//
+	if (ev->hdr.kind>=EBPF_SYSCALL) {      // reset syscall-wide infos at end of syscall
+		tv->last_lnk_loc = LOC_NONE ;
+		tv->seen_proc    = false    ;
+		tv->need_stop    = false    ;
+		tv->dst_reported = false    ;
+	}
+	tv->file_len    = 0                 ;
 	ev->hdr         = (EbpfEventHdr){0} ;
 	ev->hdr.key     = key               ;
 	ev->hdr.syscall = syscall           ;
-	tv->file_len    = 0                 ;
-	if (after_syscall) {
-		tv->last_lnk_loc = LOC_NONE ;
-		tv->seen_proc    = false    ;
-	}
 }
 
 // push tv->ev to the ring buffer of its job, if the job is gone, the event is dropped
-static __noinline bool/*ok*/ _emit( struct task_struct* t , Task* tv ) { //!                      ok
-	/**/                                                        if ( tv->is_tracer       ) return false ; // defensive
-	uint32_t   jid = tv->job_id                               ; if ( !jid || jid>=N_JOBS ) return false ; // 32-bits to access ring_bufs
-	JobInfo*   ji  = job_infos + jid                          ;
-	/**/                                                        if ( ji->overflow        ) return false ;
-	void     * rb  = bpf_map_lookup_elem( &ring_bufs , &jid ) ; if ( !rb                 ) return false ;
-	EbpfEvent* ev  = &tv->ev                                  ; if ( !ev->hdr.kind       ) return false ; // defensive
-	uint32_t   sz  = sizeof(EbpfEventHdr)                     ;
-	bool       ok  = true                                     ;
-	//
-	switch (ev->hdr.kind) {
-		case EBPF_NOP     :                     goto Done ;                                               // NONE is nothing, NOP is a syscall that does nothing (not the same reset)
-		case EBPF_READDIR : if (ji->readdir_ok) goto Done ; break ;
-		default : ;
+static __noinline bool/*ok*/ _emit( struct task_struct* t , Task* tv , int rc , bool expect_exist ) {               // expect_exist is valid only if flgs&EBPF_F_DEP_STAT
+	/**/                                                            if ( tv->is_tracer       ) return false/*ok*/ ; // defensive
+	uint32_t      jid  = tv->job_id                               ; if ( !jid || jid>=N_JOBS ) return false/*. */ ; // 32-bits to access ring_bufs
+	JobInfo  *    ji   = job_infos + jid                          ; if ( ji->overflow        ) return false/*. */ ;
+	EbpfEvent*    ev   = &tv->ev                                  ;
+	EbpfEventKind kind = ev->hdr.kind                             ; if ( !kind               ) return true /*. */ ;
+	uint32_t      sz   = sizeof(EbpfEventHdr)                     ;
+	bool          stop = false                                    ;
+	void*         rb   = bpf_map_lookup_elem( &ring_bufs , &jid ) ; if (!rb                  ) return false/*. */ ;
+	bool          syscall_end = kind>=EBPF_SYSCALL                ;
+	if (kind>=EBPF_HAS_DATA) {
+		// manage sz
+		sz += tv->file_len ; if (sz>=sizeof(EbpfEvent)) return false/*ok*/ ;                                        // please verifier
+		if (kind>EBPF_NOP) {
+			// filter out useless reports
+			if      ( kind< EBPF_2       && ev->hdr.root_id<EBPF_ROOT_ID_REPORT ) ev->hdr.kind = kind = EBPF_NOP ;  // 2-files accesses have to be reported in all cases as we may need one ...
+			else if ( kind==EBPF_READDIR && ji->readdir_ok                      ) ev->hdr.kind = kind = EBPF_NOP ;  // ...  side to enumerate files on the other side
+			else {
+				_handle_err( ev , rc , expect_exist ) ;
+				// manage timestamp
+				if (HAS_STAMPS) ev->hdr.access.stamp_ns = bpf_ktime_get_tai_ns() ;
+			}
+		}
+		// manage stop
+		if (!(BPF_CORE_READ(t,flags)&IO_WORKER)) {                                                                  // io_uring worker threads cannot be stopped
+			if ( kind>EBPF_NOP || kind==EBPF_DST ) {
+				if (
+					ev->hdr.file_kind==EBPF_FILE_UNKNOWN                                                            // file has to be stat'ed
+				||	ev->hdr.flags&EBPF_F_SEEN_LNK                                                                   // path reconstruction is not trivial
+				||	ev->hdr.file_kind==EBPF_FILE_DIR && (kind>=EBPF_2||kind==EBPF_DST)                              // a dir may have to or certainly must be listed
+				) {
+					if (kind>=EBPF_SYSCALL) stop          = true ;
+					else                    tv->need_stop = true ;                                                  // delay stop to end of syscall
+				}
+			}
+			if (kind>=EBPF_SYSCALL) {
+				if (tv->need_stop) {
+					stop = true  ;
+				} else if (!stop) {
+					int room = RING_BUF_SZ - (int32_t)bpf_ringbuf_query( rb , BPF_RB_AVAIL_DATA ) ;
+					if (room<RING_BUF_MARGIN) stop = true ;                                                         // force stop if ring buf has not enough room
+				}
+			}
+		}
 	}
-	if (ev->hdr.kind>=EBPF_HAS_DATA) {
-		if (ev->hdr.root_id<EBPF_ROOT_ID_REPORT) goto Done ;
-		sz += tv->file_len ;
-		if (sz>=sizeof(EbpfEvent)) return false/*ok*/ ;                                                   // please verifier
-		if (HAS_STAMPS           ) ev->hdr.access.stamp_ns = bpf_ktime_get_tai_ns() ;
+	// send report
+	if ( kind!=EBPF_NOP || stop ) {
+		if (stop) {
+			ev->hdr.flags |= EBPF_F_STOPPED ;                                                                       // tell userland to continue thread
+			bpf_send_signal_thread(SIGSTOP) ;                                                                       // and stop it
+		}
+		if (bpf_ringbuf_output(rb,ev,sz,0/*flags*/)!=0) {
+			if (stop) bpf_send_signal_thread(SIGCONT) ;                                                             // continue thread as userland has not been told to do so
+			ji->overflow = true ;                                                                                   // dont emit any further, in particular dont emit job end
+			return false/*ok*/ ;
+		}
 	}
-	if (!( ev->hdr.flags & EBPF_F_STOPPED )) {                                                            // force stop if ring buf has not enough room
-		int room = RING_BUF_SZ - (int32_t)bpf_ringbuf_query( rb , BPF_RB_AVAIL_DATA ) ;
-		if (room<RING_BUF_MARGIN) ev->hdr.flags |= EBPF_F_STOPPED ;
-	}
-	if ( ev->hdr.flags & EBPF_F_STOPPED ) {
-		if ( BPF_CORE_READ(t,flags) & IO_WORKER ) ev->hdr.flags &= ~EBPF_F_STOPPED ;                      // io_uring worker threads cannot be stopped
-		else                                      bpf_send_signal_thread(SIGSTOP) ;
-	}
-	ok = bpf_ringbuf_output( rb , ev , sz , 0/*flags*/ )==0 ;
-	if (!ok) {
-		if ( ev->hdr.flags & EBPF_F_STOPPED ) bpf_send_signal_thread(SIGCONT) ;                           // restart thread as userland has not been told to do so
-		ji->overflow = true ;                                                                             // dont emit any further, in particular dont emit job end
-	}
-Done :
+	// clean up
 	_reset_ev(tv) ;
-	return ok ;
+	return true/*ok*/ ;
+}
+static __always_inline bool/*ok*/ _emit_simple( struct task_struct* t , Task* tv ) {                                // to use when rc/expect_exist is useless
+	return _emit( t , tv , 0/*rc*/ , false/*expect_exist*/ ) ;
 }
 
 static __always_inline void _panic( Task* tv , const char* reason ) {
@@ -411,7 +533,7 @@ static __always_inline void _panic( Task* tv , const char* reason ) {
 	ev->hdr.kind = EBPF_PANIC ;
 	for( n=0 ; n<256 && reason[n] ; n++ ) ev->data[n] = reason[n] ; // 256 must be low enough for the verifier, but large enough to hold any error message
 	tv->file_len = n ;
-	_emit( bpf_get_current_task_btf() , tv ) ;
+	_emit_simple( bpf_get_current_task_btf() , tv ) ;
 }
 
 //
@@ -436,6 +558,8 @@ int on_sys_enter_symlinkat(struct trace_event_raw_sys_enter* ctx) {
 		tv->job_id     = jid                            ;
 		tv->is_tracer  = true                           ;                                                                                            // jobs are registered by tracer
 		tv->ev.hdr.key = (uint32_t)BPF_CORE_READ(t,pid) ;                                                                                            // pid field is actually the tid
+		ji->fnv_seed1  = bpf_get_prandom_u32()          ; ji->fnv_seed1 = (ji->fnv_seed1<<32) | bpf_get_prandom_u32() ;                              // random 64-bits
+		ji->fnv_seed2  = bpf_get_prandom_u32()          ; ji->fnv_seed2 = (ji->fnv_seed2<<32) | bpf_get_prandom_u32() ;                              // .
 		ji->readdir_ok = req.register_.readdir_ok       ;
 		ji->overflow   = false                          ;
 		return 0 ;
@@ -449,26 +573,25 @@ int on_sys_enter_symlinkat(struct trace_event_raw_sys_enter* ctx) {
 			tv->is_tracer   = false          ;
 			tv->is_job      = true           ;
 			tv->ev.hdr.kind = EBPF_JOB_START ;
-			_emit( t , tv ) ;
+			_emit_simple( t , tv ) ;
 		break ;
 		case EBPF_MAGIC_ROOT : {
 			if (!tv->is_tracer) return 0 ;
 			uint32_t jid      = tv->job_id                               ;
 			void*    root_tab = bpf_map_lookup_elem( &root_tabs , &jid ) ; if (!root_tab) return 0 ;
+			bool     is_plain = req.root.root_id>=EBPF_ROOT_ID_PLAIN     ;
 			{	// register in dentry based map
 				struct dentry* dentry = dentry_from_fd( t , req.root.fd ) ; if (!dentry) break ;
 				RootKey        key    = _mk_key1(dentry)                  ;
 				uint64_t       val    = req.root.root_id                  ;
 				bpf_map_update_elem( root_tab , &key , &val , BPF_NOEXIST ) ;
 			}
-			bool is_plain = req.root.root_id>=EBPF_ROOT_ID_PLAIN ;
 			if ( is_plain || req.root.root_id==EBPF_ROOT_ID_SUPER ) {                             // not existing in root_tabs means extern
 				// register in path based map
 				// /!\ : hash is simple but not robust (FNV), we must ensure clashes are handled pessimistically
 				// XXX/ : bpf_probe_read_user_str returns 0 for an empty input
-				long     n1   = bpf_probe_read_user_str( tv->ev.data , PATH_MAX , name ) ; if (n1<0 )                                           break    ;
-				uint64_t hash = _hash(tv->ev.data)                                       ; if (!hash) { _panic(tv,"root dir must be canonic") ; return 0 ; }
-				RootKey  key  = _mk_key2(hash)                                           ;
+				long     n1   = bpf_probe_read_user_str( tv->ev.data , PATH_MAX , name ) ; if (n1<0                )                                           break    ;
+				RootKey  key  = _root_key( tv->ev.data , jid )                           ; if (!key.val1&&!key.val2) { _panic(tv,"root dir must be canonic") ; return 0 ; }
 				uint64_t val  = is_plain                                                 ;
 				//
 				bpf_map_update_elem( root_tab , &key , &val , is_plain?0:BPF_NOEXIST ) ;          // in case of hash clash : repo and src dirs have priority of super-dirs
@@ -495,7 +618,7 @@ static __always_inline int _new_task( struct task_struct* parent , struct task_s
 		!=	BPF_CORE_READ( parent , group_leader,thread_pid )
 	) ctv->ev.hdr.kind = EBPF_PROC_START ;
 	//
-	_emit( child , ctv ) ;
+	_emit_simple( child , ctv ) ;
 	return 0 ;
 }
 
@@ -523,7 +646,7 @@ int BPF_PROG( on_exit , struct task_struct* t ) {
 	if      (tv->is_job                           ) ev->hdr.kind = EBPF_JOB_END    ;
 	else if (BPF_CORE_READ(t,signal,nr_threads)==1) ev->hdr.kind = EBPF_PROC_END   ;
 	else                                            ev->hdr.kind = EBPF_THREAD_END ;
-	_emit( t , tv ) ;
+	_emit_simple( t , tv ) ;
 	if (tv->is_job) {
 		uint32_t jid = tv->job_id ; if ( !jid || jid>=N_JOBS ) return 0 ; // XXX/ : clang seems to bug with 16-bits indexes
 		job_infos[jid].overflow = true ;                                  // defensive : ensure no further messages
@@ -608,13 +731,9 @@ static __noinline bool/*ok*/ _capture_solved( Task* tv , struct dentry* dentry )
 	int16_t    n_components = _walk( tv , dentry ) ; if (n_components<0   ) return false/*. */ ; // panic
 	//
 	if (ev->hdr.root_id>=EBPF_ROOT_ID_PLAIN) _fill_ev_inode( ev , dentry ) ;
-	else                                     ev->hdr.file_kind  = EBPF_FILE_IGNORE ;
-	/**/                                     ev->hdr.flags     |= EBPF_F_CANON     ;
+	else                                     ev->hdr.file_kind  = EBPF_FILE_UNKNOWN ;
+	/**/                                     ev->hdr.flags     |= EBPF_F_CANON      ;
 	return true/*ok*/ ;
-}
-
-static __always_inline bool/*ok*/ _emit_solved( struct task_struct* t , Task* tv , struct dentry* dentry ) {
-	return _capture_solved(tv,dentry) && _emit( t , tv ) ;
 }
 
 // capture a path that could not be resolved : the path as provided by the user and the dir it is relative to
@@ -674,20 +793,14 @@ Extern :
 	return true/*ok*/ ;
 }
 
-static __always_inline bool/*ok*/ _emit_user( struct task_struct* t , Task* tv , int dfd,const char* path , bool kernel , int ret ) {
-	if (!_capture_user(t,tv,dfd,path,kernel)) return false/*ok*/ ;
-	//
+static __always_inline bool/*ok*/ _do_dst( struct task_struct* t , Task* tv , bool is_rename , uint flags ) {
 	EbpfEvent* ev = &tv->ev ;
-	if (ev->hdr.file_kind==EBPF_FILE_UNKNOWN) {
-		if (tv->last_lnk_loc!=LOC_NONE) ev->hdr.flags |= EBPF_F_SEEN_LNK  ;                         // real path reconstruction is not trivial
-		if (tv->seen_proc             ) ev->hdr.flags |= EBPF_F_SEEN_PROC ;                         // need to pay attention to /proc/self and /proc/thread-self
-		switch (ret) {
-			case ENOENT : ev->hdr.file_kind = EBPF_FILE_NO_FILE ;                           break ;
-			case EISDIR : ev->hdr.file_kind = EBPF_FILE_DIR     ;                           break ;
-			default     : if (tv->last_lnk_loc!=LOC_NONE) ev->hdr.flags |= EBPF_F_STOPPED ;         // real path reconstruction is not trivial
-		}
-	}
-	return _emit( t , tv ) ;
+	tv->dst_reported = true     ;
+	ev->hdr.kind     = EBPF_DST ;
+	if      (!is_rename            ) ev->hdr.flags |= EBPF_F_DEP_STAT ;
+	else if (flags&RENAME_EXCHANGE ) ev->hdr.flags |= EBPF_F_DEP_ALL  ;
+	else if (flags&RENAME_NOREPLACE) ev->hdr.flags |= EBPF_F_DEP_STAT ;
+	return _emit_simple( t , tv ) ;
 }
 
 // symlinks traversed during path resolution
@@ -704,11 +817,11 @@ int BPF_PROG( on_follow_link , struct dentry* dentry , struct inode* inode , boo
 	//
 	// manage link
 	//
-	ev->hdr.kind = EBPF_PATH_RES ;
 	if (root_id>=EBPF_ROOT_ID_PLAIN) {
+		ev->hdr.kind   = EBPF_PATH_RES            ;
 		ev->hdr.flags |= EBPF_F_DEP_LNK|EBPF_F_OK ;
 		_fill_ev_inode( ev , dentry ) ;
-		if (!_emit( t , tv )) return 0 ;
+		if (!_emit(t,tv,0/*rc*/,true/*expect_exist*/)) return 0 ;
 	} else {
 		if (root_id==EBPF_ROOT_ID_PROC) tv->seen_proc = true ;
 		_reset_ev(tv) ;
@@ -736,27 +849,42 @@ int BPF_PROG( on_follow_link , struct dentry* dentry , struct inode* inode , boo
 // all the syscalls that just resolve a path go through filename_lookup : stat, access, readlink, chmod, truncate, chdir, source of link, ...
 // when it succeeds, path is the resolved object, and nothing has been modified yet
 SEC("fexit/filename_lookup")
-int BPF_PROG( on_filename_lookup , int dfd , struct filename* name , unsigned flags , struct path* path , struct path* root , int ret ) {
-	/**/                                                 if (!_is_ok(ret)) return 0 ;                                                     // path is not filled up, processed at sys_exit time
-	Task         * tv     = _capturing2()              ; if (!tv         ) return 0 ;
-	struct dentry* dentry = BPF_CORE_READ(path,dentry) ; if (!dentry     ) return 0 ;
+int BPF_PROG( on_filename_lookup_entry , int dfd , struct filename* name , unsigned flags , struct path* path , struct path* root , int rc ) {
+	Task         * tv     = _capturing2()              ; if (!tv                                  ) return 0 ;
+	EbpfEvent    * ev     = &tv->ev                    ;
+	EbpfScEntry    descr  = _get_descr(ev)             ; if (!descr                               ) return 0 ;
+	/**/                                                 if (EBPF_SCE_KIND(descr)>=EBPF_SC_HAS_DST) return 0 ; // rename & link are processed in _do_nod2
+	struct dentry* dentry = BPF_CORE_READ(path,dentry) ; if (!dentry                              ) return 0 ;
+	//
 	_capture_solved( tv , dentry ) ;
 	return 0 ;
 }
 
-SEC("fentry/security_file_open")
-int BPF_PROG( on_file_open , struct file* file ) {
-	struct task_struct* t      = bpf_get_current_task_btf()           ;
-	Task              * tv     = _capturing1(t)                       ; if (!tv    ) return 0 ;
-	EbpfEvent         * ev     = &tv->ev                              ;
-	struct dentry     * dentry = BPF_CORE_READ( file, f_path.dentry ) ; if (!dentry) return 0 ;
-	EbpfScEntry         descr  = _get_descr(ev)                       ; if (!descr ) return 0 ;
-	if (EBPF_SCE_KIND(descr)==EBPF_SC_EXEC) {                                                   // exec may generate several opens, we have to report each of them
+// ensure we track open & co before creation in case file is created
+SEC("fexit/security_inode_create")
+int BPF_PROG( on_inode_create , struct inode* dir , struct dentry* dentry , umode_t mod , int rc ) {
+	struct task_struct* t  = bpf_get_current_task_btf() ;
+	Task              * tv = _capturing1(t)             ; if (!tv) return 0 ;
+	EbpfEvent         * ev = &tv->ev                    ;
+	//
+	_capture_solved( tv , dentry ) ;
+	return 0 ;
+}
+
+SEC("fexit/security_file_open")
+int BPF_PROG( on_file_open , struct file* file , int rc ) {
+	struct task_struct* t      = bpf_get_current_task_btf()        ;
+	Task              * tv     = _capturing1(t)                    ; if (!tv                                  ) return 0 ;
+	EbpfEvent         * ev     = &tv->ev                           ;
+	EbpfScEntry         descr  = _get_descr(ev)                    ; if (!descr                               ) return 0 ;
+	/**/                                                             if (EBPF_SCE_KIND(descr)>=EBPF_SC_HAS_DST) return 0 ; // rename & link are processed in _do_nod2
+	struct dentry     * dentry = BPF_CORE_READ(file,f_path.dentry) ; if (!dentry                              ) return 0 ;
+	//
+	_capture_solved( tv , dentry ) ;
+	if (EBPF_SCE_KIND(descr)==EBPF_SC_EXEC) {                                                                              // exec may generate several opens, we have to report each of them
 		ev->hdr.kind   = EBPF_READ      ;
 		ev->hdr.flags |= EBPF_F_DEP_ALL ;
-		_emit_solved( t , tv , dentry ) ;
-	} else {                                                                                    // for other opens, flags are not reliable here, better to report from sys_exit
-		_capture_solved( tv , dentry ) ;
+		_emit( t , tv , rc , true/*expect_exist*/ ) ;
 	}
 	return 0 ;
 }
@@ -770,69 +898,48 @@ static __always_inline int _do_nod1(struct dentry* dentry) {
 static __always_inline int _do_nod2( struct dentry* old_dentry , struct dentry* new_dentry , bool is_rename , uint flags ) {
 	struct task_struct* t  = bpf_get_current_task_btf() ;
 	Task              * tv = _capturing1(t)             ; if (!tv) return 0 ;
-	EbpfEvent         * ev = &tv->ev                    ;
-	_reset_ev(tv) ;                                       // XXX : improve by using source resolution rather than redoing it
-	ev->hdr.kind   = EBPF_DST  ;
-	ev->hdr.flags |= EBPF_F_OK ;
-	if (is_rename) {
-		if      (flags&RENAME_EXCHANGE ) ev->hdr.flags |= EBPF_F_DEP_ALL  ;
-		else if (flags&RENAME_NOREPLACE) ev->hdr.flags |= EBPF_F_DEP_STAT ;
-	} else {
-		/**/                             ev->hdr.flags |= EBPF_F_DEP_STAT ;
+	if (new_dentry) {
+		if (!_capture_solved(tv,new_dentry)) return 0 ;
+		_do_dst( t , tv , is_rename , flags ) ;
 	}
-	//
-	if ( new_dentry && !_emit_solved(t,tv,new_dentry) ) return 0 ;
-	//
-	if (ev->hdr.file_kind==EBPF_FILE_DIR) ev->hdr.flags |= EBPF_F_STOPPED ;
-	if (old_dentry                      ) _capture_solved( tv , old_dentry ) ;
+	if (old_dentry) _capture_solved( tv , old_dentry ) ;
 	return 0 ;
 }
-//                                                                                                                                                                              is_rename,flags
-SEC("fentry/security_path_mkdir"  ) int BPF_PROG( on_path_mkdir   , struct path* d ,struct dentry* e                                               ) { return _do_nod1( e                     ) ; }
-SEC("fentry/security_path_mknod"  ) int BPF_PROG( on_path_mknod   , struct path* d ,struct dentry* e                                               ) { return _do_nod1( e                     ) ; }
-SEC("fentry/security_path_rmdir"  ) int BPF_PROG( on_path_rmdir   , struct path* d ,struct dentry* e                                               ) { return _do_nod1( e                     ) ; }
-SEC("fentry/security_path_symlink") int BPF_PROG( on_path_symlink , struct path* d ,struct dentry* e                                               ) { return _do_nod1( e                     ) ; }
-SEC("fentry/security_path_unlink" ) int BPF_PROG( on_path_unlink  , struct path* d ,struct dentry* e                                               ) { return _do_nod1( e                     ) ; }
-SEC("fentry/security_path_link"   ) int BPF_PROG( on_path_link    ,                 struct dentry* oe , struct path* nd,struct dentry* ne          ) { return _do_nod2( oe , ne , false  , 0  ) ; }
-SEC("fentry/security_path_rename" ) int BPF_PROG( on_path_rename  , struct path* od,struct dentry* oe , struct path* nd,struct dentry* ne , uint f ) { return _do_nod2( oe , ne , true   , f  ) ; }
+SEC("fexit/security_path_mkdir"  ) int BPF_PROG( on_path_mkdir   , struct path* d ,struct dentry* e                                               ) { return _do_nod1(e            ) ; }
+SEC("fexit/security_path_mknod"  ) int BPF_PROG( on_path_mknod   , struct path* d ,struct dentry* e                                               ) { return _do_nod1(e            ) ; }
+SEC("fexit/security_path_rmdir"  ) int BPF_PROG( on_path_rmdir   , struct path* d ,struct dentry* e                                               ) { return _do_nod1(e            ) ; }
+SEC("fexit/security_path_symlink") int BPF_PROG( on_path_symlink , struct path* d ,struct dentry* e                                               ) { return _do_nod1(e            ) ; }
+SEC("fexit/security_path_unlink" ) int BPF_PROG( on_path_unlink  , struct path* d ,struct dentry* e                                               ) { return _do_nod1(e            ) ; }
+SEC("fexit/security_path_link"   ) int BPF_PROG( on_path_link    ,                 struct dentry* oe , struct path* nd,struct dentry* ne          ) { return _do_nod2(oe,ne,false,0) ; }
+SEC("fexit/security_path_rename" ) int BPF_PROG( on_path_rename  , struct path* od,struct dentry* oe , struct path* nd,struct dentry* ne , uint f ) { return _do_nod2(oe,ne,true ,f) ; }
 
 //
 // end of syscalls
 //
 
-static __always_inline bool/*ok*/ _process_2_files( struct task_struct* t , Task* tv , bool is_rename , int dfd1,const char* path1 , int dfd2,const char* path2 , bool kernel , uint flags , int ret ) {
-	EbpfEvent* ev = &tv->ev     ;
-	bool       ok = _is_ok(ret) ;
-	if (tv->last_lnk_loc!=LOC_NONE) tv->last_lnk_loc = LOC_UNKNOWN ;                                 // we dont know if links apply to source or dest
-	if (ev->hdr.file_kind) {
-		if (ev->hdr.file_kind==EBPF_FILE_DIR) ev->hdr.flags |= EBPF_F_STOPPED ;
-	} else {
-		ev->hdr.kind = EBPF_DST ;
-		if (is_rename) {
-			if      (flags&RENAME_EXCHANGE ) ev->hdr.flags |= EBPF_F_DEP_ALL  ;
-			else if (flags&RENAME_NOREPLACE) ev->hdr.flags |= EBPF_F_DEP_STAT ;
-			/**/                             ev->hdr.flags |= EBPF_F_STOPPED  ;                      // maybe a dir is renamed
-		} else {
-			ev->hdr.flags |= EBPF_F_DEP_STAT ;
-		}
-		int dst_ret = 0 ;                                                                            // fake ret value for _emit_user that recognizes ENOENT and EISDIR
-		if (ok) {
-			ev->hdr.flags |= EBPF_F_OK ;
-			if (ev->hdr.flags&EBPF_F_DEP_STAT) dst_ret = ENOENT ;                                    // we know dest did not exist
-		}
-		if (!_emit_user( t , tv , dfd2,path2 , kernel , dst_ret )) return false/*ok*/ ;
-		if (is_rename                                            ) ev->hdr.flags |= EBPF_F_STOPPED ; // maybe a dir is renamed
+static __always_inline bool/*ok*/ _process_2_files( struct task_struct* t , Task* tv , bool is_rename , int dfd1,const char* path1 , int dfd2,const char* path2 , bool kernel , uint flags , int rc ) {
+	EbpfEvent* ev = &tv->ev ;
+	if (tv->last_lnk_loc!=LOC_NONE) tv->last_lnk_loc = LOC_UNKNOWN ; // we dont know if links apply to source or dest
+	//
+	// handle dest
+	//
+	if (!tv->dst_reported) {
+		if (!_capture_user(t,tv,dfd2,path2,kernel)) return false/*ok*/ ;
+		_do_dst( t , tv , is_rename , flags ) ;
 	}
-	/**/    ev->hdr.flags |= EBPF_F_DEP_ALL | EBPF_F_NO_FOLLOW ;
-	if (ok) ev->hdr.flags |= EBPF_F_OK ;
+	//
+	// handle src
+	//
+	ev->hdr.flags |= EBPF_F_DEP_ALL | EBPF_F_NO_FOLLOW ;
 	if (is_rename) {
 		if (flags&RENAME_EXCHANGE) ev->hdr.kind = EBPF_EXCHANGE ;
 		else                       ev->hdr.kind = EBPF_RENAME   ;
 	} else {
-		ev->hdr.kind = EBPF_LINK ;
+		/**/                         ev->hdr.kind   = EBPF_LINK         ;
 		if (flags&AT_SYMLINK_FOLLOW) ev->hdr.flags &= ~EBPF_F_NO_FOLLOW ;
 	}
-	return _emit_user( t , tv , dfd1,path1 , kernel , ret ) ;
+	if (!_capture_user(t,tv,dfd1,path1,kernel)) return false/*ok*/ ;
+	return _emit( t , tv , rc , true/*expect_exchange*/ ) ;
 }
 
 static __always_inline uint64_t get_arg( uint64_t args[8] , int i , uint64_t dflt ) {
@@ -858,35 +965,18 @@ int BPF_PROG( on_sys_enter , struct pt_regs* regs , long nr ) {
 }
 
 SEC("tp_btf/sys_exit")
-int BPF_PROG( on_sys_exit , struct pt_regs* regs , long ret ) {
-	struct task_struct* t     = bpf_get_current_task_btf() ;
-	Task              * tv    = _capturing1(t)             ; if ( !tv          ) return 0 ;
-	EbpfEvent         * ev    = &tv->ev                    ;
-	EbpfScEntry         descr = _get_descr(ev)             ; if (!descr        ) return 0 ;                      // syscall accesses no file names
-	/**/                                                     if (_is_retry(ret)) return 0 ;                      // error is external, no real dependency nor action
-	uint8_t  sc_kind   = EBPF_SCE_KIND (descr) ;
-	uint8_t  arg_dfd1  = EBPF_SCE_DFD1 (descr) ;
-	uint8_t  arg_path1 = EBPF_SCE_PATH1(descr) ;
-	uint8_t  arg_flgs  = EBPF_SCE_FLAGS(descr) ;
-	uint64_t args[8]   = {
-		PT_REGS_PARM1(regs)
-	,	PT_REGS_PARM2(regs)
-	,	PT_REGS_PARM3(regs)
-	,	PT_REGS_PARM4(regs)
-	,	PT_REGS_PARM5(regs)
-	,	PT_REGS_PARM6(regs)
-	}                   ;
-	#if defined(TARGET_ARCH_x86_64)
-		if (ev->hdr.syscall&0x8000) {                                                                            // 32-bit
-			args[0]=regs->bx ;
-			args[1]=regs->cx ;
-			args[2]=regs->dx ;
-			args[3]=regs->si ;
-			args[4]=regs->di ;
-			args[5]=regs->bp ;
-		}
-	#endif
-	int flags = (int)get_arg(args,arg_flgs,0/*dflt*/) ;
+int BPF_PROG( on_sys_exit , struct pt_regs* regs , long rc ) {
+	struct task_struct* t         = bpf_get_current_task_btf()            ;
+	Task              * tv        = _capturing1(t)                        ; if ( !tv         ) return 0 ;
+	EbpfEvent         * ev        = &tv->ev                               ;
+	EbpfScEntry         descr     = _get_descr(ev)                        ; if (!descr       ) return 0 ;              // syscall accesses no file names
+	/**/                                                                    if (_is_retry(rc)) return 0 ;              // error is external, no real dependency nor action
+	uint8_t             sc_kind   = EBPF_SCE_KIND (descr)                 ;
+	uint8_t             arg_dfd1  = EBPF_SCE_DFD1 (descr)                 ;
+	uint8_t             arg_path1 = EBPF_SCE_PATH1(descr)                 ;
+	uint8_t             arg_flgs  = EBPF_SCE_FLAGS(descr)                 ;
+	uint64_t            args[8]   = { 0 }                                 ; _fill_args( ev->hdr.syscall&0x8000 , args , regs ) ;
+	int                 flags     = (int)get_arg(args,arg_flgs,0/*dflt*/) ;
 	//
 	if (sc_kind>=EBPF_SC_HAS_DST) {
 		uint8_t arg_dfd2  = EBPF_SCE_DFD2 (descr) ;
@@ -898,69 +988,59 @@ int BPF_PROG( on_sys_exit , struct pt_regs* regs , long ret ) {
 		,	(int)get_arg(args,arg_dfd2,AT_FDCWD) , (const char*)get_arg(args,arg_path2,0/*.   */)
 		,	false/*kernel*/
 		,	flags
-		,	ret
+		,	rc
 		) ;
 	} else {
-		uint8_t arg_mod   = EBPF_SCE_MOD (descr) ;
-		uint8_t arg_mask  = EBPF_SCE_MASK(descr) ;
-		uint8_t no_follow = EBPF_SCE_NF  (descr) ;
+		uint8_t arg_mod      = EBPF_SCE_MOD (descr) ;
+		uint8_t arg_mask     = EBPF_SCE_MASK(descr) ;
+		uint8_t no_follow    = EBPF_SCE_NF  (descr) ;
+		bool    expect_exist = true                 ;
 		//
-		if (_is_ok(ret)) ev->hdr.flags |= EBPF_F_OK ;
 		switch (sc_kind) {
-			case EBPF_SC_FORBIDDEN : _panic(tv,"forbidden syscall") ; [[fallthrough]] ;
-			case EBPF_SC_NONE      :                                                                  return 0 ;
-			case EBPF_SC_PATH      : ev->hdr.kind = EBPF_READ    ;                                    break    ; // we must report so userland can depend on necessary symlinks to access the file
-			case EBPF_SC_READDIR   : ev->hdr.kind = EBPF_READDIR ;                                    break    ;
-			case EBPF_SC_READLINK  : ev->hdr.kind = EBPF_READ    ; ev->hdr.flags |= EBPF_F_DEP_LNK  ; break    ;
-			case EBPF_SC_SENSE     : ev->hdr.kind = EBPF_READ    ; ev->hdr.flags |= EBPF_F_DEP_STAT ; break    ;
-			case EBPF_SC_UPDATE    : ev->hdr.kind = EBPF_WRITE   ; ev->hdr.flags |= EBPF_F_DEP_STAT ; break    ;
-			case EBPF_SC_EXEC :
-				if (ev->hdr.flags&EBPF_F_OK) return 0 ;                                                          // all open files are already reported in on_file_open
-				ev->hdr.kind = EBPF_EXEC ;
-			break ;
-			case EBPF_SC_CREAT :
-				flags = O_CREAT|O_WRONLY|O_TRUNC ;
-			goto Open ;
-			case EBPF_SC_OPEN2 : {
+			case EBPF_SC_NONE      :                                  return 0 ;
+			case EBPF_SC_FORBIDDEN : _panic(tv,"forbidden syscall") ; return 0 ;
+			case EBPF_SC_PATH      : ev->hdr.kind = EBPF_READ    ;                                         break     ; // report so userland can depend on necessary symlinks ...
+			case EBPF_SC_READDIR   : ev->hdr.kind = EBPF_READDIR ;                                         goto Emit ; // ... to access file
+			case EBPF_SC_READLINK  : ev->hdr.kind = EBPF_READ    ; ev->hdr.flags |= EBPF_F_DEP_LNK  ;      break     ;
+			case EBPF_SC_UPDATE    : ev->hdr.kind = EBPF_WRITE   ; ev->hdr.flags |= EBPF_F_DEP_STAT ;      break     ;
+			case EBPF_SC_EXEC      : ev->hdr.kind = EBPF_EXEC    ; if (_is_ok(rc)) return 0 ;              break     ; // if ok, all open files are already reported in on_file_open
+			case EBPF_SC_CREAT     : expect_exist = _process_open_flags( ev , O_CREAT|O_WRONLY|O_TRUNC ) ; goto Emit ;
+			case EBPF_SC_OPEN      : expect_exist = _process_open_flags( ev , flags                    ) ; goto Emit ;
+			case EBPF_SC_OPEN2     : {
 				struct open_how how ;
 				long            rc  = bpf_probe_read_user( &how , sizeof(how) , (void*)get_arg(args,arg_flgs,0/*dflt*/) ) ; if (rc!=0) return 0 ;
-				flags = (int)how.flags ;
-			} goto Open ;
-			case EBPF_SC_OPEN :
-			Open :
-				_process_open_flags( ev , flags ) ;
-				no_follow = (uint8_t)-1 ;                                                                        // no_follow is processed in _process_open_flags
-			break ;
+				expect_exist = _process_open_flags( ev , (int)how.flags ) ;
+			} goto Emit ;
 			case EBPF_SC_STAT :
 				/**/                                                          ev->hdr.kind   = EBPF_READ       ;
-				if      (!_statx_is_read (get_arg(args,arg_mask,-1/*dflt*/))) ev->hdr.flags |= EBPF_F_DEP_STAT ; // if a mask is provided, it is a statx call
-				else if (!_access_is_read(get_arg(args,arg_mod ,-1/*.   */))) ev->hdr.flags |= EBPF_F_DEP_STAT ; // if a mod is provided, it is a access call
-				else                                                          ev->hdr.flags |= EBPF_F_DEP_ALL  ; // else, it is a stat call and size is accessible
+				if      (!_statx_is_read (get_arg(args,arg_mask,-1/*dflt*/))) ev->hdr.flags |= EBPF_F_DEP_STAT ;       // if a mask is provided, it is a statx call
+				else if (!_access_is_read(get_arg(args,arg_mod ,-1/*.   */))) ev->hdr.flags |= EBPF_F_DEP_STAT ;       // if a mod is provided, it is a access call
+				else                                                          ev->hdr.flags |= EBPF_F_DEP_ALL  ;       // else, it is a stat call and size is accessible
 			break ;
 			case EBPF_SC_MKNOD :
-				switch (get_arg(args,arg_mod,S_IFLNK)) {                                                         // default value must generate a (any kind of) file and in practice is symlink
+				switch (get_arg(args,arg_mod,S_IFLNK)) {                                                               // if no arg_mod, it's a symlink
 					case S_IFREG :
 					case S_IFLNK : ev->hdr.kind = EBPF_WRITE ; break ;
-					default      : ev->hdr.kind = EBPF_READ  ;                                                   // no managed file is created
+					default      : ev->hdr.kind = EBPF_READ  ;                                                         // no managed file is created
 				}
-				ev->hdr.flags |= EBPF_F_DEP_STAT ;                                                               // sensitive to file existence (i.e. must not pre-exist)
+				ev->hdr.flags |= EBPF_F_DEP_STAT ;                                                                     // sensitive to file existence (i.e. must not pre-exist)
 			break ;
 			case EBPF_SC_UNLINK :
 				if ( flags & AT_REMOVEDIR )   ev->hdr.kind = EBPF_READ   ;
 				else                        { ev->hdr.kind = EBPF_UNLINK ; ev->hdr.flags |= EBPF_F_DEP_STAT ; }
 			break ;
-			default : _panic(tv,"bad syscall kind" ) ; return 0 ;                                                // defensive
+			default : _panic(tv,"bad syscall kind" ) ; return 0 ;                                                      // defensive
 		}
-		if (no_follow!=(uint8_t)-1) {
-			switch (no_follow) {
-				case EBPF_SC_MAY_NO_FOLLOW : no_follow = ( flags & AT_SYMLINK_NOFOLLOW )!=0 ; break ;
-				case EBPF_SC_MAY_FOLLOW    : no_follow = ( flags & AT_SYMLINK_FOLLOW   )==0 ; break ;
-				default : ;
-			}
-			if (no_follow) ev->hdr.flags |= EBPF_F_NO_FOLLOW ;
-			else           ev->hdr.flags |= EBPF_F_DEP_LNK   ;
+		switch (no_follow) {
+			case EBPF_SC_MAY_NO_FOLLOW : no_follow = (flags&AT_SYMLINK_NOFOLLOW)!=0 ; break ;
+			case EBPF_SC_MAY_FOLLOW    : no_follow = (flags&AT_SYMLINK_FOLLOW  )==0 ; break ;
+			default : ;
 		}
-		_emit_user( t , tv , (int)get_arg(args,arg_dfd1,AT_FDCWD) , (const char*)get_arg(args,arg_path1,0/*dflt*/) , false/*kernel*/ , ret ) ;
+		if (no_follow) ev->hdr.flags |= EBPF_F_NO_FOLLOW ;
+		else           ev->hdr.flags |= EBPF_F_DEP_LNK   ;
+	Emit :
+		if ( !_capture_user(t,tv,(int)get_arg(args,arg_dfd1,AT_FDCWD),(const char*)get_arg(args,arg_path1,0/*dflt*/),false/*kernel*/) ) return 0 ;
+		_emit( t , tv , rc , expect_exist ) ;
 	}
 	return 0 ;
 }
@@ -993,9 +1073,9 @@ static __always_inline IoCtx* get_io_ctx(Task* tv) {
 	return ctx ;
 }
 
-static __always_inline Task* _capturing_io( struct task_struct* t , int ret ) {
+static __always_inline Task* _capturing_io( struct task_struct* t , int rc ) {
 	Task* tv = _capturing1(t) ; if (!tv) return 0 ;
-	if (_is_retry(ret)) {                           // request will be re-issued (typically from a worker)
+	if (_is_retry(rc)) {                            // request will be re-issued (typically from a worker)
 		tv->ev.hdr.kind = EBPF_NOP ;
 		_reset_ev(tv) ;
 		return 0 ;
@@ -1040,23 +1120,26 @@ static __always_inline const char* io_get_path_##typ##_##sfx(struct io_##typ* re
 		return 0 ;                                                                                                                  \
 	}                                                                                                                               \
 	SEC( "fexit/io_"#name )                                                                                                         \
-	int BPF_PROG( on_io_##name##_exit , struct io_kiocb* req_ , uint issue_flags , int ret ) {                                      \
-		struct task_struct* t      = bpf_get_current_task_btf() ;                                                                   \
-		Task              * tv     = _capturing_io(t,ret)       ; if (!tv                     ) return 0 ;                          \
-		EbpfEvent         * ev     = &tv->ev                    ;                                                                   \
-		IoCtx             * io_ctx = get_io_ctx(tv)             ; if (!io_ctx                 ) return 0 ;                          \
-		/**/                                                      if (io_ctx->key!=ev->hdr.key) return 0 ;                          \
-		if (!(kind_expr)) {                                                                                                         \
-			struct io_open* req   = (struct io_open*)(req_+0)        ;                                                              \
-			int             flags = BPF_CORE_READ( req , how.flags ) ;                                                              \
-			_process_open_flags( ev , flags ) ;                                                                                     \
+	int BPF_PROG( on_io_##name##_exit , struct io_kiocb* req_ , uint issue_flags , int rc ) {                                       \
+		struct task_struct* t            = bpf_get_current_task_btf() ;                                                             \
+		Task              * tv           = _capturing_io(t,rc)        ; if (!tv                     ) return 0 ;                    \
+		EbpfEvent         * ev           = &tv->ev                    ;                                                             \
+		IoCtx             * io_ctx       = get_io_ctx(tv)             ; if (!io_ctx                 ) return 0 ;                    \
+		/**/                                                            if (io_ctx->key!=ev->hdr.key) return 0 ;                    \
+		EbpfEventKind       kind         = kind_expr                  ;                                                             \
+		bool                expect_exist ;                                                                                          \
+		_capture_user( t , tv , io_ctx->dfd1,io_ctx->path1 , true/*kernel*/ ) ;                                                     \
+		if (!(kind_expr)) {                                            /* open like syscalls */                                     \
+			struct io_open* req   = (struct io_open*)(req_+0)         ;                                                             \
+			int             flags = BPF_CORE_READ( req , how.flags )  ;                                                             \
+			expect_exist = _process_open_flags( ev , flags ) ;                                                                      \
 		} else {                                                                                                                    \
+			expect_exist = kind==EBPF_READ ;                                                                                        \
 			/**/                   ev->hdr.kind   = io_ctx->active ? kind_expr         : EBPF_READ           ;                      \
 			/**/                   ev->hdr.flags |= io_ctx->active ? active_flags_expr : inactive_flags_expr ;                      \
 			if (io_ctx->no_follow) ev->hdr.flags |= EBPF_F_NO_FOLLOW                                         ;                      \
 		}                                                                                                                           \
-		if (_is_ok(ret)) ev->hdr.flags |= EBPF_F_OK ;                                                                               \
-		_emit_user( t , tv , io_ctx->dfd1,io_ctx->path1 , true/*kernel*/ , ret ) ;                                                  \
+		_emit( t , tv , rc , expect_exist ) ;                                                                                       \
 		io_ctx->key = 0 ;                                                                                                           \
 		return 0 ;                                                                                                                  \
 	}
@@ -1090,9 +1173,9 @@ static __always_inline const char* io_get_path_##typ##_##sfx(struct io_##typ* re
 		return 0 ;                                                                                                             \
 	}                                                                                                                          \
 	SEC( "fexit/io_"#name )                                                                                                    \
-	int BPF_PROG( on_io_##name##_exit , struct io_kiocb* req_ , uint issue_flags , int ret ) {                                 \
+	int BPF_PROG( on_io_##name##_exit , struct io_kiocb* req_ , uint issue_flags , int rc ) {                                  \
 		struct task_struct* t      = bpf_get_current_task_btf() ;                                                              \
-		Task              * tv     = _capturing_io(t,ret)       ; if (!tv                        ) return 0 ;                  \
+		Task              * tv     = _capturing_io(t,rc)        ; if (!tv                        ) return 0 ;                  \
 		IoCtx             * io_ctx = get_io_ctx(tv)             ; if (!io_ctx                    ) return 0 ;                  \
 		/**/                                                      if (io_ctx->key!=tv->ev.hdr.key) return 0 ;                  \
 		_process_2_files(                                                                                                      \
@@ -1102,7 +1185,7 @@ static __always_inline const char* io_get_path_##typ##_##sfx(struct io_##typ* re
 		,	io_ctx->dfd2 , io_ctx->path2                                                                                       \
 		,	true/*kernel*/                                                                                                     \
 		,	io_ctx->flags                                                                                                      \
-		,	ret                                                                                                                \
+		,	rc                                                                                                                 \
 		) ;                                                                                                                    \
 		io_ctx->key = 0 ;                                                                                                      \
 		return 0 ;                                                                                                             \
@@ -1119,8 +1202,8 @@ IO_DO_AT1  ( mkdirat    , mkdir  , filename , EBPF_READ   , 0               , 0 
 IO_DO_AT1  ( statx      , statx  , filename , EBPF_READ   , EBPF_F_DEP_ALL  , EBPF_F_DEP_STAT   , dfd     , BPF_CORE_READ(req,flags)&AT_SYMLINK_NOFOLLOW , _statx_is_read (BPF_CORE_READ(req,mask)) )
 IO_DO_AT1  ( symlinkat  , link   , newpath  , EBPF_WRITE  , EBPF_F_DEP_STAT , 0                 , new_dfd , true                                         , true                                     )
 IO_DO_AT1  ( unlinkat   , unlink , filename , EBPF_UNLINK , EBPF_F_DEP_STAT , 0                 , dfd     , true                                         , !(BPF_CORE_READ(req,flags)&AT_REMOVEDIR) )
-IO_DO1     ( getxattr   , xattr  , filename , EBPF_NOP    , EBPF_F_DEP_STAT , 0                 ,           true                                         , true                                     )
-IO_DO1     ( setxattr   , xattr  , filename , EBPF_NOP    , EBPF_F_DEP_STAT , 0                 ,           true                                         , true                                     )
+IO_DO1     ( getxattr   , xattr  , filename , EBPF_READ   , EBPF_F_DEP_STAT , 0                 ,           true                                         , true                                     )
+IO_DO1     ( setxattr   , xattr  , filename , EBPF_READ   , EBPF_F_DEP_STAT , 0                 ,           true                                         , true                                     )
 
 //      name       typ    is_rename
 IO_DO2( linkat   , link   , false )

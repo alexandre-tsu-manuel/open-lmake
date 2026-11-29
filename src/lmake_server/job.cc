@@ -173,11 +173,11 @@ namespace Engine {
 				else                                                                                  name_.set_no_job(Rule::s_match_gen) ;
 			}
 		} else if (!*job) {
-			if (job->match_gen>=Rule::s_match_gen) return ;
+			if (job->match_ok()) return ;
 			auto deps_sure = _mk_static_deps<true/*WithDeps*/>( match , req , lvl ) ;
 			if (+deps_sure) { *job = JobData( name_ , match , deps_sure->first , deps_sure->second ) ; self = job ; }
 		} else {
-			if (job->match_gen>=Rule::s_match_gen) { self = job ; return ; }
+			if (job->match_ok()) { self = job ; return ; }
 			auto deps_sure = _mk_static_deps<false/*WithDeps*/>( match , req , lvl ) ;
 			if (+deps_sure) { job->sure = deps_sure->second ; self = job ; }
 			else              job->clear() ;

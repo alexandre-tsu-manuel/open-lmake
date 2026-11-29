@@ -402,11 +402,17 @@ int main( int argc , char* argv[] ) {
 //
 
 struct Consumer {
-	void handle_event( ThreadCtx const& , EbpfEventHdr const& hdr , Path const& ) {
+private :
+	void _handle_hdr(EbpfEventHdr const& hdr) {
 		if      (hdr.kind< EBPF_HAS_DATA         ) {}
 		else if (hdr.kind==EBPF_PANIC            ) n_panic++    ;
 		else if (hdr.file_kind==EBPF_FILE_UNKNOWN) n_unsolved++ ;
 		else                                       n_solved++   ;
+	}
+public :
+	void handle_event( ThreadCtx const& ctx , EbpfEventHdr const& hdr , ::string const& /*path*/ ) {
+		_handle_hdr(ctx.dst_hdr) ;
+		_handle_hdr(hdr        ) ;
 	}
 	// data
 	int n_solved   = 0 ;
@@ -487,19 +493,20 @@ Consumer tracee(::string dir_name={}) {
 	//
 	if (work) RingBufBase::s_start_job() ;
 	//
-	char*              sentinel = nullptr       ;
-	::string           abs_d    = dir_name+"/d" ;
-	const char*        abs_d_c  = abs_d.c_str() ;
+	int                dfd      ;
 	::string           abs_f    = dir_name+"/f" ;
 	const char*        abs_f_c  = abs_f.c_str() ;
+	char*              sentinel = nullptr       ;
 	::string           abs_g    = dir_name+"/g" ;
 	const char*        abs_g_c  = abs_g.c_str() ;
+	::string           abs_d    = dir_name+"/d" ;
+	const char*        abs_d_c  = abs_d.c_str() ;
+	struct file_handle fh       {}              ;
+	int                mid      ;
+	struct open_how    how      {}              ; how.flags = O_RDONLY ;
 	::string           abs_l    = dir_name+"/l" ;
 	const char*        abs_l_c  = abs_l.c_str() ;
-	int                mid      ;
-	int                dfd      ;
-	struct file_handle fh       ;
-	struct open_how    how      {}              ; how.flags = O_RDONLY ;
+	char               buf[100] ;
 	struct stat        st       ;
 	struct statx       stx      ;
 	struct statfs      stfs     ;
@@ -507,7 +514,6 @@ Consumer tracee(::string dir_name={}) {
 	struct timeval     tv[2]    {}              ;
 	struct timespec    ts[2]    {}              ;
 	char               v[]      = "value"       ;
-	char               buf[100] ;
 	//
 	// This sequence leaks some fd's but we do not care as we are in an isolated process that will die shortly
 	//
@@ -521,7 +527,7 @@ Consumer tracee(::string dir_name={}) {
 	if (work) ::syscall( SYS_chmod             ,       abs_f_c , 0777                                       ) ; else res.n_solved   += 1 ;
 	if (work) ::syscall( SYS_fchmodat          ,       dfd,"f" , 0777         , 0                           ) ; else res.n_solved   += 1 ;
 	if (work) ::syscall( SYS_execve            ,       abs_f_c , &sentinel    , &sentinel                   ) ; else res.n_unsolved += 1 ;
-	if (work) ::syscall( SYS_execveat          ,       dfd,"f" , &sentinel    , &sentinel                   ) ; else res.n_unsolved += 1 ;
+	if (work) ::syscall( SYS_execveat          ,       dfd,"f" , &sentinel    , &sentinel   , 0             ) ; else res.n_unsolved += 1 ;
 	if (work) ::syscall( SYS_link              ,       abs_f_c , abs_g_c                                    ) ; else res.n_solved   += 2 ;
 	if (work) ::syscall( SYS_unlink            ,       abs_g_c                                              ) ; else res.n_solved   += 1 ;
 	if (work) ::syscall( SYS_linkat            ,       dfd,"f" , dfd,"g"      , 0                           ) ; else res.n_solved   += 2 ;
@@ -567,17 +573,17 @@ Consumer tracee(::string dir_name={}) {
 	//
 	IoUring uring { work } ;
 	//
-	if (work) uring.submit( IORING_OP_OPENAT    , dfd      , "g"         , 0           , 0                             , O_RDONLY           ) ; else res.n_solved += 1 ;
-	if (work) uring.submit( IORING_OP_OPENAT2   , dfd      , "g"         , sizeof(how) , reinterpret_cast<char*>(&how)                      ) ; else res.n_solved += 1 ;
-	if (work) uring.submit( IORING_OP_MKDIRAT   , dfd      , "d"         , 0777                                                             ) ; else res.n_solved += 1 ;
-	if (work) uring.submit( IORING_OP_STATX     , dfd      , "g"         , STATX_SIZE  , reinterpret_cast<char*>(&stx)                      ) ; else res.n_solved += 1 ;
-	if (work) uring.submit( IORING_OP_SYMLINKAT , dfd      , "g"         , -1          , "l"                                                ) ; else res.n_solved += 1 ;
-	if (work) uring.submit( IORING_OP_LINKAT    , dfd      , "g"         , dfd         , "g2"                                               ) ; else res.n_solved += 2 ;
-	if (work) uring.submit( IORING_OP_RENAMEAT  , dfd      , "g2"        , dfd         , "g3"                                               ) ; else res.n_solved += 2 ;
-	if (work) uring.submit( IORING_OP_UNLINKAT  , dfd      , "g3"                                                                           ) ; else res.n_solved += 1 ;
+	if (work) uring.submit( IORING_OP_OPENAT    , dfd,"g"  , 0           , 0                             , O_RDONLY ) ; else res.n_solved += 1 ;
+	if (work) uring.submit( IORING_OP_OPENAT2   , dfd,"g"  , sizeof(how) , reinterpret_cast<char*>(&how)            ) ; else res.n_solved += 1 ;
+	if (work) uring.submit( IORING_OP_MKDIRAT   , dfd,"d"  , 0777                                                   ) ; else res.n_solved += 1 ;
+	if (work) uring.submit( IORING_OP_STATX     , dfd,"g"  , STATX_SIZE  , reinterpret_cast<char*>(&stx)            ) ; else res.n_solved += 1 ;
+	if (work) uring.submit( IORING_OP_SYMLINKAT , dfd,"g"  , -1          , "l"                                      ) ; else res.n_solved += 1 ;
+	if (work) uring.submit( IORING_OP_LINKAT    , dfd,"g"  , dfd         , "g2"                                     ) ; else res.n_solved += 2 ;
+	if (work) uring.submit( IORING_OP_RENAMEAT  , dfd,"g2" , dfd         , "g3"                                     ) ; else res.n_solved += 2 ;
+	if (work) uring.submit( IORING_OP_UNLINKAT  , dfd,"g3"                                                          ) ; else res.n_solved += 1 ;
 	// XXX : fix xattr in io_uring
-//	if (work) uring.submit( IORING_OP_SETXATTR  , AT_FDCWD , "user.name" , sizeof(v)   , v                             , 0        , abs_g_c ) ; else res.n_solved += 1 ;
-//	if (work) uring.submit( IORING_OP_GETXATTR  , AT_FDCWD , "user.name" , sizeof(v)   , v                             , -1       , abs_g_c ) ; else res.n_solved += 1 ;
+	//if (work) uring.submit( IORING_OP_SETXATTR , AT_FDCWD,"user.name" , sizeof(v) , v , 0  , abs_g_c ) ; else res.n_solved += 1 ;
+	//if (work) uring.submit( IORING_OP_GETXATTR , AT_FDCWD,"user.name" , sizeof(v) , v , -1 , abs_g_c ) ; else res.n_solved += 1 ;
 	//
 	if (work) uring.flush() ;
 	if (work) ::close(dfd)  ;

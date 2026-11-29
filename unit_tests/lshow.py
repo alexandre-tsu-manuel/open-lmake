@@ -232,11 +232,11 @@ else :
 		,	'end_overhead'   , 'ok'
 		) :
 			assert w in x , f'in lshow -u : missing {w} in\n{x}'
-		assert any( t in x for t in ('open(read|stat)','openat(read|stat)','statx') ) , f'in lshow -u : missing open(read|stat) or openat(read|stat) or statx in\n{x}'
+		assert any( t in x for t in ('open','openat','statx') ) , f'in lshow -u : missing open(read|stat) or openat(read|stat) or statx in\n{x}'
 		y = tuple( e[1:] for e in px if e[1] not in ('static_dep','static_unlnk','static_match') )
 		z =      { e[1:] for e in px if e[1]     in ('static_dep','static_unlnk','static_match') }
 		ok = False
-		for o in ('open(read|stat)','openat(read|stat)','statx') :
+		for o in ('open','openat','open(read|stat)','openat(read|stat)','statx') :
 			ok |= y==(
 				( 'start_overhead'    , ''                      )
 			,	( 'chdir'             , os.getcwd()             )

@@ -593,8 +593,11 @@ gather_ebpf_info() {
 			__uint(type       ,BPF_MAP_TYPE_RINGBUF) ;
 			__uint(max_entries,4096                ) ;
 		} rb SEC(".maps") ;
-		SEC("tracepoint/raw_syscalls/sys_enter") int probe   ( struct trace_event_raw_sys_enter* ctx               ) { return 0                        ; }
-		SEC("fexit/getname_flags"              ) int BPF_PROG( probe2,const char* u , int f , struct filename* ret ) { return !BPF_CORE_READ(ret,name) ; }
+		SEC("tp_btf/sys_enter") int BPF_PROG( on_sys_enter , struct pt_regs* regs , long nr ) {
+			char buf[10] ;
+			bpf_snprintf( buf , sizeof(buf) , "hello" , 0/*data*/ , 0/*data_len*/ ) ; // bpf_snprintf is the newest function
+			return 0 ;
+		}
 		char LICENSE[] SEC("license") = "GPL" ;
 	EOF
 	cat <<-"EOF" >has_ebpf.cc
@@ -606,9 +609,9 @@ gather_ebpf_info() {
 			return o==nullptr || rb==nullptr ;
 		}
 	EOF
-			$BPFTOOL btf dump file /sys/kernel/btf/vmlinux format c >vmlinux.h 2>/dev/null                                                                   \
-		&&	$EBPF_CLANG -g -O3 -target bpf -fms-extensions -Wno-microsoft-anon-tag -DTARGET_ARCH_$(uname -m) -I. -I$EBPF_INC_DIR -c -o has_ebpf.bpf.o has_ebpf.bpf.c >/dev/null 2>&1 \
-		&&	cc -std=$CXX_STD -o /dev/null has_ebpf.cc -lbpf                                                                                                  \
+			$BPFTOOL btf dump file /sys/kernel/btf/vmlinux format c >vmlinux.h 2>/dev/null                                                                                      \
+		&&	$EBPF_CLANG -g -O3 -target bpf -fms-extensions -Wno-microsoft-anon-tag -DTARGET_ARCH_$(uname -m) -I. -I$EBPF_INC_DIR -c -o has_ebpf.bpf.o has_ebpf.bpf.c >/dev/null \
+		&&	cc -std=$CXX_STD -o /dev/null has_ebpf.cc -lbpf                                                                                                                     \
 	||	{ echo cannot compile trial ebpf >>$ERR_FILE ; return 1 ; }
 	case $LMAKE_FLAGS in
 		*E* ) ;;

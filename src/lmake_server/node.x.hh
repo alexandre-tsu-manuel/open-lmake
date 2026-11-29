@@ -603,12 +603,11 @@ namespace Engine {
 		match_gen = Rule::s_match_gen ;
 	}
 
-	inline void NodeData::set_buildable( Req req , RejectSet* /*lazy*/ known_rejected , DepDepth lvl , bool throw_if_infinite ) { // req is for error reporting only
+	inline void NodeData::set_buildable( Req req , RejectSet* /*lazy*/ known_rejected , DepDepth lvl , bool throw_if_infinite ) {               // req is for error reporting only
 		try {
-			if      (match_ok()                       ) {}                                                                        // buildable is already known
-			else if (known_rejected                   ) _do_set_buildable( req , *known_rejected        , lvl ) ;
-			else                                        _do_set_buildable( req , ::ref(RejectSet(self)) , lvl ) ;
-			if      (buildable==Buildable::PathTooLong) throw ::pair( Special::InfinitePath , ::vector<Node>{idx()} ) ;           // mimic _do_set_buildable
+			if      (match_ok()    ) { if (buildable==Buildable::PathTooLong) throw ::pair( Special::InfinitePath , ::vector<Node>{idx()} ) ; } // buildable is already known, mimic _do_set_buildable
+			else if (known_rejected)   _do_set_buildable( req , *known_rejected        , lvl ) ;
+			else                       _do_set_buildable( req , ::ref(RejectSet(self)) , lvl ) ;
 		} catch (::pair<Special,::vector<Node>> const& e) {
 			if (throw_if_infinite) throw ;
 			else                   set_infinite(e.first,e.second) ;
