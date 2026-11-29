@@ -3110,6 +3110,13 @@ From this information open-lmake can determine if accesses were within the const
 <h1 id="spying-methods"><a class="header" href="#spying-methods">Spying methods</a></h1>
 <p>There exists two classes of spying methods.
 Not all methods are supported on all systems, though.</p>
+<p>If asked method is not supported, it is mapped to the most similar supported one according to this table:</p>
+<div class="table-wrapper"><table><thead><tr><th>required method</th><th>actual method</th></tr></thead><tbody>
+<tr><td><code>ebpf</code></td><td><code>ptrace</code></td></tr>
+<tr><td><code>ld_audit</code></td><td><code>ld_preload</code></td></tr>
+<tr><td><code>seccomp</code></td><td><code>ptrace</code></td></tr>
+</tbody></table>
+</div>
 <h2 id="spying-methods-based-on-libc-calls"><a class="header" href="#spying-methods-based-on-libc-calls">Spying methods based on <code>libc</code> calls</a></h2>
 <p>This consists in spying all calls the the <code>libc</code>.
 Several mechanisms are provided by <a href="https://man7.org/linux/man-pages/man8/ld.so.8.html"><code>ld.so</code></a> to do so.</p>

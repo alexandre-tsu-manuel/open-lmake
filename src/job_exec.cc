@@ -206,25 +206,25 @@ int main( int argc , char* argv[] ) {
 	//
 	g_gather.server_master_fd = { 0/*backlog*/ } ;                           // server socket must be listening before connecting to server and last to the very end to ensure we can handle heartbeats
 	//
-	if (::chdir(g_phy_repo_root_s.c_str())!=0) {                                                                                         // START_OF_NO_COV defensive programming
-		g_start_info = get_start_info() ; if (!g_start_info) return 0 ;                                                                  // if !g_start_info, server ask us to give up
+	if (::chdir(g_phy_repo_root_s.c_str())!=0) {                                                                                  // START_OF_NO_COV defensive programming
+		g_start_info = get_start_info() ; if (!g_start_info) return 0 ;                                                           // if !g_start_info, server ask us to give up
 		end_report.msg_stderr.msg << "cannot chdir to root : "<<g_phy_repo_root_s<<rm_slash ;
 		goto End ;
-	}                                                                                                                                    // END_OF_NO_COV
+	}                                                                                                                             // END_OF_NO_COV
 	g_user_trace->emplace_back( New/*date*/ , Comment::chdir , CommentExts() , no_slash(g_phy_repo_root_s) ) ;
-	Trace::s_sz = 10<<20 ;                                                                                                               // this is more than enough
-	block_sigs({SIGCHLD}) ;                                                                                                              // necessary to capture it using signalfd
-	app_init({ .chk_version=No , .trace=Yes , .trace_file=cat(g_phy_repo_root_s,PrivateAdminDirS,"trace/job_exec/",trace_id) }) ;        // dont check version for perf, but trace nevertheless
+	Trace::s_sz = 10<<20 ;                                                                                                        // this is more than enough
+	block_sigs({SIGCHLD}) ;                                                                                                       // necessary to capture it using signalfd
+	app_init({ .chk_version=No , .trace=Yes , .trace_file=cat(g_phy_repo_root_s,PrivateAdminDirS,"trace/job_exec/",trace_id) }) ; // dont check version for perf, but trace nevertheless
 	//
 	{	Trace trace("main",Pdate(New),::span<char*>(argv,argc)) ;
 		trace("pid",::getpid(),::getpgrp()) ;
 		trace("start_overhead",start_overhead) ;
 		//
-		g_start_info = get_start_info() ; if (!g_start_info) return 0 ;                                                                  // if !g_start_info, server ask us to give up
+		g_start_info = get_start_info() ; if (!g_start_info) return 0 ;                                                           // if !g_start_info, server ask us to give up
 		try                       { g_start_info.mk_canon( g_phy_repo_root_s ) ;                                              }
-		catch (::string const& e) { end_report.msg_stderr.msg << add_nl<<e ; goto End ;                                       }          // NO_COV defensive programming
+		catch (::string const& e) { end_report.msg_stderr.msg << add_nl<<e ; goto End ;                                       }   // NO_COV defensive programming
 		try                       { g_start_info.autodep_env.file_sync = auto_file_sync(g_start_info.autodep_env.file_sync) ; }
-		catch (::string const& e) { end_report.msg_stderr.msg << add_nl<<e ; goto End ;                                       }          // NO_COV defensive programming
+		catch (::string const& e) { end_report.msg_stderr.msg << add_nl<<e ; goto End ;                                       }   // NO_COV defensive programming
 		//
 		g_user_trace->emplace_back( New/*date*/ , Comment::Fqdn , CommentExts() , g_start_info.autodep_env.fqdn ) ;
 		//
@@ -234,12 +234,12 @@ int main( int argc , char* argv[] ) {
 		//
 		try {
 			end_report.msg_stderr.msg <<add_nl<< do_file_actions( /*out*/washed_files , /*out*/incremental , ::move(g_start_info.pre_actions) , &sync_guard ) ;
-		} catch (::string const& e) {                                                                                                    // START_OF_NO_COV defensive programming
+		} catch (::string const& e) {                                                                                                                           // START_OF_NO_COV defensive programming
 			trace("bad_file_actions",e) ;
 			end_report.msg_stderr.msg << add_nl<<e           ;
 			end_report.digest.status   = Status::LateLostErr ;
 			goto End ;
-		}                                                                                                                                // END_OF_NO_COV
+		}                                                                                                                                                       // END_OF_NO_COV
 		Pdate washed { New } ;
 		g_user_trace->emplace_back( washed , Comment::Washed ) ;
 		//
@@ -301,25 +301,26 @@ int main( int argc , char* argv[] ) {
 		end_report.os_info                        = get_os_info()                                              ;                         // get_os_info() must be called after enter()
 		g_start_info.autodep_env.fast_report_pipe = cat(repo_root_s,PrivateAdminDirS,"fast_reports/",g_seq_id) ;                         // fast_report_pipe is a pipe and only works locally
 		g_start_info.autodep_env.views_s          = g_start_info.job_space.flat_phys_s()                       ;
+		g_start_info.method                       = mk_supported(g_start_info.method)                          ;
 		trace("prepared",g_start_info.autodep_env) ;
 		//
-		::map_ss cmd_env = mk_map(g_start_info.env) ;
-		g_gather.as_session    =        true                            ;
-		g_gather.autodep_env   = ::move(g_start_info.autodep_env      ) ;
-		g_gather.ddate_prec    =        g_start_info.ddate_prec         ;
-		g_gather.env           =        &cmd_env                        ;
-		g_gather.job           =        g_job                           ;
-		g_gather.kill_sigs     = ::move(g_start_info.kill_sigs        ) ;
-		g_gather.live_out      =        g_start_info.live_out           ;
-		g_gather.lmake_root_s  =        g_start_info.phy_lmake_root_s   ;
-		g_gather.method        =        g_start_info.method             ;
-		g_gather.network_delay =        g_start_info.network_delay      ;
-		g_gather.nice          =        g_start_info.nice               ;
-		g_gather.rule          =        g_start_info.rule               ;
-		g_gather.seq_id        =        g_seq_id                        ;
-		g_gather.service_mngt  =        g_service_mngt                  ;
-		g_gather.timeout       =        g_start_info.timeout            ;
-		g_gather.user_trace    =        g_user_trace                    ;
+		::map_ss cmd_env     = mk_map(g_start_info.env) ;
+		g_gather.as_session    =        true                           ;
+		g_gather.autodep_env   = ::move(g_start_info.autodep_env     ) ;
+		g_gather.ddate_prec    =        g_start_info.ddate_prec        ;
+		g_gather.env           =        &cmd_env                       ;
+		g_gather.job           =        g_job                          ;
+		g_gather.kill_sigs     = ::move(g_start_info.kill_sigs       ) ;
+		g_gather.live_out      =        g_start_info.live_out          ;
+		g_gather.lmake_root_s  =        g_start_info.phy_lmake_root_s  ;
+		g_gather.method        =        g_start_info.method            ;
+		g_gather.network_delay =        g_start_info.network_delay     ;
+		g_gather.nice          =        g_start_info.nice              ;
+		g_gather.rule          =        g_start_info.rule              ;
+		g_gather.seq_id        =        g_seq_id                       ;
+		g_gather.service_mngt  =        g_service_mngt                 ;
+		g_gather.timeout       =        g_start_info.timeout           ;
+		g_gather.user_trace    =        g_user_trace                   ;
 		//
 		if (!g_start_info.method)                                                                 // if no autodep, consider all static deps are fully accessed as we have no precise report
 			for( auto& [d,dd_edf] : g_start_info.deps ) if (dd_edf.first.dflags[Dflag::Static]) {
@@ -440,6 +441,7 @@ End :
 	{	Trace trace("end",end_report.digest) ;
 		end_report.digest.chroot_tag     = chroot_tag             ;
 		end_report.digest.has_msg_stderr = +end_report.msg_stderr ;
+		end_report.method                = g_start_info.method    ;
 		try {
 			ClientSockFd fd           { g_service_end } ;
 			Pdate        end_overhead { New           } ;

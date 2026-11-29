@@ -29,6 +29,7 @@ def no_nl(s) :
 
 class Job :
 
+	autodep           = 'none'
 	chroot_dir        = None
 	chroot_user       = None
 	codecs            = None
@@ -153,7 +154,7 @@ class Job :
 		if True                   :          res =         res+f' -l{                  self.link_support           }'
 		if self.lmake_root        : simple , res = False , res+f' -r{mk_shell_str(     self.lmake_root            )}'
 		if self.lmake_view        : simple , res = False , res+f' -L{mk_shell_str(     self.lmake_view            )}'
-		if True                   :          res =         res+f' -m{                  self.autodep_method         }'
+		if True                   :          res =         res+f' -m{                  self.autodep                }'
 		if self.mount_chroot_ok   :          res =         res+ ' -M'
 		if True                   :          res =         res+f" -o{mk_shell_str(     self.debug_dir+'/accesses' )}"
 		if self.repo_view         : simple , res = False , res+f' -R{mk_shell_str(     self.repo_view             )}'

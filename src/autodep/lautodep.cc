@@ -24,7 +24,7 @@ using namespace Py   ;
 using namespace Time ;
 
 enum class CmdFlag : uint8_t {
-	AutodepMethod
+	Autodep
 ,	ChrootDir
 ,	ChrootActions
 ,	Codecs
@@ -127,18 +127,18 @@ static ::umap_s<Codec::CodecRemoteSide> _mk_codecs(::string const& codecs) {
 int main( int argc , char* argv[] ) {
     block_sigs({SIGCHLD}) ;
 	// PER_AUTODEP_METHOD : complete list below
-	::string autodep_method_doc = "method used to detect deps (none, " ;
+	::string method_doc = "method used to detect deps (none, " ;
 	#if HAS_LD_AUDIT
-		autodep_method_doc << "ld_audit, " ;
+		method_doc << "ld_audit, " ;
 	#endif
-	autodep_method_doc << "ld_preload, ld_preload_jemalloc, ptrace" ;
+	method_doc << "ld_preload, ld_preload_jemalloc, ptrace" ;
 	#if HAS_SECCOMP
-		autodep_method_doc << ", seccomp" ;
+		method_doc << ", seccomp" ;
 	#endif
 	#if HAS_EBPF
-		autodep_method_doc << ", ebpf" ;
+		method_doc << ", ebpf" ;
 	#endif
-	autodep_method_doc << ')' ;
+	method_doc << ')' ;
 	Syntax<CmdFlag> syntax {{
 		{ CmdFlag::ChrootDir       , { .short_name='c' , .has_arg=true  , .doc="dir which to chroot to before execution"                                                                     } }
 	,	{ CmdFlag::ChrootActions   , { .short_name='C' , .has_arg=true  , .doc="list of actions (comma separated) to carry out when chroot, actions are among 'user_name' and 'resolv_conf'" } }
@@ -151,7 +151,7 @@ int main( int argc , char* argv[] ) {
 	,	{ CmdFlag::KillDaemons     , { .short_name='K' , .has_arg=false , .doc="ensure all subprocesses are proprely killed at end of job"                                                   } }
 	,	{ CmdFlag::LinkSupport     , { .short_name='l' , .has_arg=true  , .doc="level of symbolic link support (none, file, full, full_ext), default=full"                                   } }
 	,	{ CmdFlag::LmakeView       , { .short_name='L' , .has_arg=true  , .doc="name under which open-lmake installation dir is seen"                                                        } }
-	,	{ CmdFlag::AutodepMethod   , { .short_name='m' , .has_arg=true  , .doc=autodep_method_doc                                                                                            } }
+	,	{ CmdFlag::Autodep         , { .short_name='m' , .has_arg=true  , .doc=method_doc                                                                                                    } }
 	,	{ CmdFlag::MountChrootOk   , { .short_name='M' , .has_arg=false , .doc="allow mount and chroot"                                                                                      } }
 	,	{ CmdFlag::DomainName      , { .short_name='N' , .has_arg=true  , .doc="domain name to use for processes to contact this host (as host.domain_name) if network does not provide fqdn"} }
 	,	{ CmdFlag::Out             , { .short_name='o' , .has_arg=true  , .doc="output accesses file"                                                                                        } }
@@ -192,24 +192,24 @@ int main( int argc , char* argv[] ) {
 		throw_if( !tmp_dir                                                                                    , "tmp dir must be specified"                                              ) ;
 		throw_if(                                        !is_abs(tmp_dir                                    ) , "tmp dir must be absolute : "   ,tmp_dir                                 ) ;
 		//
-		/**/                                        jsrr.keep_tmp               =                        cmd_line.flags    [ CmdFlag::KeepTmp        ]  ;
-		/**/                                        jsrr.key                    =                        "debug"                                        ;
-		if (cmd_line.flags[CmdFlag::AutodepMethod]) jsrr.method                 = mk_enum<AutodepMethod>(cmd_line.flag_args[+CmdFlag::AutodepMethod  ]) ;
-		if (cmd_line.flags[CmdFlag::ChrootDir    ]) jsrr.chroot_info.dir_s      = with_slash            (cmd_line.flag_args[+CmdFlag::ChrootDir      ]) ;
-		if (cmd_line.flags[CmdFlag::LmakeRoot    ]) jsrr.phy_lmake_root_s       = with_slash            (cmd_line.flag_args[+CmdFlag::LmakeRoot      ]) ;
-		else                                        jsrr.phy_lmake_root_s       =                        *g_lmake_root_s                                ;
-		/**/                                        jsrr.kill_daemons           =                        cmd_line.flags    [ CmdFlag::KillDaemons    ]  ;
-		if (cmd_line.flags[CmdFlag::LmakeView    ]) job_space.lmake_view_s      = with_slash            (cmd_line.flag_args[+CmdFlag::LmakeView      ]) ;
-		if (cmd_line.flags[CmdFlag::RepoView     ]) job_space.repo_view_s       = with_slash            (cmd_line.flag_args[+CmdFlag::RepoView       ]) ;
-		if (cmd_line.flags[CmdFlag::TmpView      ]) job_space.tmp_view_s        = with_slash            (cmd_line.flag_args[+CmdFlag::TmpView        ]) ;
-		/**/                                        autodep_env.ext_read_ok     =                        cmd_line.flags    [ CmdFlag::ExternalReadOk ]  ;
-		/**/                                        autodep_env.ext_write_ok    =                        cmd_line.flags    [ CmdFlag::ExternalWriteOk]  ;
-		/**/                                        autodep_env.io_uring_ok     =                        cmd_line.flags    [ CmdFlag::IoUringOk      ]  ;
-		/**/                                        autodep_env.mount_chroot_ok =                        cmd_line.flags    [ CmdFlag::MountChrootOk  ]  ;
-		/**/                                        autodep_env.readdir_ok      =                        cmd_line.flags    [ CmdFlag::ReaddirOk      ]  ;
-		if (cmd_line.flags[CmdFlag::Cwd          ]) autodep_env.sub_repo_s      = with_slash            (cmd_line.flag_args[+CmdFlag::Cwd            ]) ;
-		if (cmd_line.flags[CmdFlag::LinkSupport  ]) autodep_env.lnk_support     = mk_enum<LnkSupport>   (cmd_line.flag_args[+CmdFlag::LinkSupport    ]) ;
-		/**/                                        autodep_env.views_s         = job_space.flat_phys_s()                                               ;
+		/**/                                      jsrr.keep_tmp               =                        cmd_line.flags    [ CmdFlag::KeepTmp        ]  ;
+		/**/                                      jsrr.key                    =                        "debug"                                        ;
+		if (cmd_line.flags[CmdFlag::Autodep    ]) jsrr.method                 = mk_enum<AutodepMethod>(cmd_line.flag_args[+CmdFlag::Autodep        ]) ;
+		if (cmd_line.flags[CmdFlag::ChrootDir  ]) jsrr.chroot_info.dir_s      = with_slash            (cmd_line.flag_args[+CmdFlag::ChrootDir      ]) ;
+		if (cmd_line.flags[CmdFlag::LmakeRoot  ]) jsrr.phy_lmake_root_s       = with_slash            (cmd_line.flag_args[+CmdFlag::LmakeRoot      ]) ;
+		else                                      jsrr.phy_lmake_root_s       =                        *g_lmake_root_s                                ;
+		/**/                                      jsrr.kill_daemons           =                        cmd_line.flags    [ CmdFlag::KillDaemons    ]  ;
+		if (cmd_line.flags[CmdFlag::LmakeView  ]) job_space.lmake_view_s      = with_slash            (cmd_line.flag_args[+CmdFlag::LmakeView      ]) ;
+		if (cmd_line.flags[CmdFlag::RepoView   ]) job_space.repo_view_s       = with_slash            (cmd_line.flag_args[+CmdFlag::RepoView       ]) ;
+		if (cmd_line.flags[CmdFlag::TmpView    ]) job_space.tmp_view_s        = with_slash            (cmd_line.flag_args[+CmdFlag::TmpView        ]) ;
+		/**/                                      autodep_env.ext_read_ok     =                        cmd_line.flags    [ CmdFlag::ExternalReadOk ]  ;
+		/**/                                      autodep_env.ext_write_ok    =                        cmd_line.flags    [ CmdFlag::ExternalWriteOk]  ;
+		/**/                                      autodep_env.io_uring_ok     =                        cmd_line.flags    [ CmdFlag::IoUringOk      ]  ;
+		/**/                                      autodep_env.mount_chroot_ok =                        cmd_line.flags    [ CmdFlag::MountChrootOk  ]  ;
+		/**/                                      autodep_env.readdir_ok      =                        cmd_line.flags    [ CmdFlag::ReaddirOk      ]  ;
+		if (cmd_line.flags[CmdFlag::Cwd        ]) autodep_env.sub_repo_s      = with_slash            (cmd_line.flag_args[+CmdFlag::Cwd            ]) ;
+		if (cmd_line.flags[CmdFlag::LinkSupport]) autodep_env.lnk_support     = mk_enum<LnkSupport>   (cmd_line.flag_args[+CmdFlag::LinkSupport    ]) ;
+		/**/                                      autodep_env.views_s         = job_space.flat_phys_s()                                               ;
 		//
 		try { jsrr.env               = _mk_env       (cmd_line.flag_args[+CmdFlag::Env       ]) ; } catch (::string const& e) { throw "bad env format : "        +e ; }
 		try { autodep_env.src_dirs_s = _mk_src_dirs_s(cmd_line.flag_args[+CmdFlag::SourceDirs]) ; } catch (::string const& e) { throw "bad source_dirs format : "+e ; }

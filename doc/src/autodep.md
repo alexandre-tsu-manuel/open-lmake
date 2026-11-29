@@ -11,6 +11,15 @@ From this information open-lmake can determine if accesses were within the const
 There exists two classes of spying methods.
 Not all methods are supported on all systems, though.
 
+If asked method is not supported, it is mapped to the most similar supported one according to this table:
+
+| required method | actual method |
+|-----------------|---------------|
+| `ebpf`          | `ptrace`      |
+| `ld_audit`      | `ld_preload`  |
+| `seccomp`       | `ptrace`      |
+
+
 ## Spying methods based on `libc` calls
 
 This consists in spying all calls the the `libc`.

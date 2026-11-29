@@ -497,7 +497,7 @@ namespace Engine {
 		//
 		::string res = "script = gen_script(\n" ;
 		//
-		/**/                                        res <<  "\tautodep_method     = "<<mk_py_str(snake   (jsrr.method                                         ))<<'\n' ;
+		/**/                                        res <<  "\tautodep            = "<<mk_py_str(snake   (jsrr.method                                         ))<<'\n' ;
 		if (+jsrr.chroot_info.dir_s               ) res << ",\tchroot_dir         = "<<mk_py_str(no_slash(jsrr.chroot_info.dir_s                              ))<<'\n' ;
 		if (+jsrr.chroot_info.actions             ) res << ",\tchroot_actions     = "<<mk_py_str(cat     (jsrr.chroot_info.actions                            ))<<'\n' ;
 		/**/                                        res << ",\tdebug_dir          = "<<mk_py_str(no_slash(dbg_dir_s                                           ))<<'\n' ;
@@ -1035,20 +1035,22 @@ namespace Engine {
 									if (job->rule()->is_python) push_entry( "python" , interpreter_str ) ;
 									else                        push_entry( "shell"  , interpreter_str ) ;
 								}
-								if (+start.chroot_info.dir_s          ) push_entry( "chroot_dir"      , no_slash(start.chroot_info.dir_s     ) ) ;
-								if (+start.chroot_info.actions        ) push_entry( "chroot_actions"  , cat     (start.chroot_info.actions   ) ) ;
-								if (+start.phy_lmake_root_s           ) push_entry( "lmake_root"      , no_slash(start.phy_lmake_root_s      ) ) ;
-								if (+start.job_space.lmake_view_s     ) push_entry( "lmake_view"      , no_slash(start.job_space.lmake_view_s) ) ;
-								if (+start.job_space.repo_view_s      ) push_entry( "repo_view"       , no_slash(start.job_space.repo_view_s ) ) ;
-								if (+start.job_space.tmp_view_s       ) push_entry( "tmp_view"        , no_slash(start.job_space.tmp_view_s  ) ) ;
-								if (+start.autodep_env.sub_repo_s     ) push_entry( "sub_repo"        , no_slash(start.autodep_env.sub_repo_s) ) ;
-								if ( start.autodep_env.mount_chroot_ok) push_entry( "mount_chroot_ok" , "true"                                 ) ;
-								if ( start.kill_daemons               ) push_entry( "kill_daemons"    , "true"                                 ) ;
-								if ( start.autodep_env.io_uring_ok    ) push_entry( "io_uring_ok"     , "true"                                 ) ;
-								if ( start.autodep_env.readdir_ok     ) push_entry( "readdir_ok"      , "true"                                 ) ;
-								/**/                                    push_entry( "autodep"         , snake_str(start.method)                ) ;
-								if (+start.timeout                    ) push_entry( "timeout"         , start.timeout.short_str()              ) ;
-								if ( start.use_script                 ) push_entry( "use_script"      , "true"                                 ) ;
+								if      ( +start.chroot_info.dir_s              ) push_entry( "chroot_dir"       , no_slash(start.chroot_info.dir_s     ) ) ;
+								if      ( +start.chroot_info.actions            ) push_entry( "chroot_actions"   , cat     (start.chroot_info.actions   ) ) ;
+								if      ( +start.phy_lmake_root_s               ) push_entry( "lmake_root"       , no_slash(start.phy_lmake_root_s      ) ) ;
+								if      ( +start.job_space.lmake_view_s         ) push_entry( "lmake_view"       , no_slash(start.job_space.lmake_view_s) ) ;
+								if      ( +start.job_space.repo_view_s          ) push_entry( "repo_view"        , no_slash(start.job_space.repo_view_s ) ) ;
+								if      ( +start.job_space.tmp_view_s           ) push_entry( "tmp_view"         , no_slash(start.job_space.tmp_view_s  ) ) ;
+								if      ( +start.autodep_env.sub_repo_s         ) push_entry( "sub_repo"         , no_slash(start.autodep_env.sub_repo_s) ) ;
+								if      (  start.autodep_env.mount_chroot_ok    ) push_entry( "mount_chroot_ok"  , "true"                                 ) ;
+								if      (  start.kill_daemons                   ) push_entry( "kill_daemons"     , "true"                                 ) ;
+								if      (  start.autodep_env.io_uring_ok        ) push_entry( "io_uring_ok"      , "true"                                 ) ;
+								if      (  start.autodep_env.readdir_ok         ) push_entry( "readdir_ok"       , "true"                                 ) ;
+								if      (!( +end && end.method!=start.method   )) push_entry( "autodep"          , snake_str(start.method)                ) ;
+								else if ( porcelain                             ) push_entry( "required_autodep" , snake_str(start.method)                ) ;
+								else                                              push_entry( "required autodep" , snake_str(start.method)                ) ;
+								if      ( +start.timeout                        ) push_entry( "timeout"          , start.timeout.short_str()              ) ;
+								if      (  start.use_script                     ) push_entry( "use_script"       , "true"                                 ) ;
 								//
 								switch (job->backend) {
 									case BackendTag::Unknown :
@@ -1059,8 +1061,8 @@ namespace Engine {
 								}
 							}
 							//
-							::map_ss allocated_rsrcs = mk_map(job_info.start.rsrcs) ;
-							::map_ss required_rsrcs  ;
+							::map_ss actual_rsrcs   = mk_map(job_info.start.rsrcs) ;
+							::map_ss required_rsrcs ;
 							try {
 								required_rsrcs = mk_map( rule->submit_rsrcs_attrs.eval( job , ::ref(Rule::RuleMatch()) , &::ref(::vmap_s<DepDigest>()) ).rsrcs ) ; // dont care about deps
 							} catch(MsgStderr const&) {}
@@ -1087,6 +1089,7 @@ namespace Engine {
 								}
 								//
 								if (porcelain) { //!                                                                                               color protect
+									if ( end.method!=start.method    ) push_entry( "actual_autodep"        , snake_str  (end.method )             , {} , true  ) ;
 									if ( !lost                       ) push_entry( "rc"                    , wstatus_str(end.wstatus)             , {} , true  ) ;
 									if ( !lost                       ) push_entry( "cpu_time"              , ::to_string(double(end.stats.cpu  )) , {} , false ) ;
 									if ( !lost                       ) push_entry( "elapsed_in_job"        , ::to_string(double(end.stats.job  )) , {} , false ) ;
@@ -1097,7 +1100,7 @@ namespace Engine {
 									if ( !lost && has_z_sz           ) push_entry( "total_compressed_size" , cat        (end.total_z_sz         ) , {} , false ) ;
 									if ( !lost && verbose && +target ) push_entry( "checksum"              , ::string   (target->crc            ) , {} , true  ) ;
 								} else {
-									::string const& mem_rsrc_str = allocated_rsrcs.contains("mem") ? allocated_rsrcs.at("mem") : required_rsrcs.contains("mem") ? required_rsrcs.at("mem") : ""s      ;
+									::string const& mem_rsrc_str = actual_rsrcs.contains("mem") ? actual_rsrcs.at("mem") : required_rsrcs.contains("mem") ? required_rsrcs.at("mem") : ""s            ;
 									size_t          mem_rsrc     = +mem_rsrc_str?from_string_with_unit(mem_rsrc_str):0                                                                                ;
 									bool            overflow     = end.stats.mem > mem_rsrc                                                                                                           ;
 									::string        rc_str       = wstatus_str(end.wstatus) + (wstatus_ok(end.wstatus)&&+end.msg_stderr.stderr?" (with non-empty stderr)":"")                         ;
@@ -1106,6 +1109,7 @@ namespace Engine {
 									//
 									::string mem_str = to_short_string_with_unit(end.stats.mem)+'B' ; if ( overflow && mem_rsrc ) mem_str << " > "<<mem_rsrc_str<<'B' ;
 									//
+									if ( end.method!=start.method    ) push_entry( "actual autodep"        , snake_str(end.method)                                                               ) ;
 									if ( !lost                       ) push_entry( "rc"                    , rc_str                                        , rc_color                            ) ;
 									if ( !lost                       ) push_entry( "cpu time"              , end.stats.cpu  .short_str()                                                         ) ;
 									if ( !lost                       ) push_entry( "elapsed in job"        , end.stats.job  .short_str()                                                         ) ;
@@ -1148,7 +1152,7 @@ namespace Engine {
 								//                                                  protect
 								audit_map( "views"               , views           , false ) ;
 								audit_map( "required resources"  , required_rsrcs  , true  ) ;
-								audit_map( "allocated resources" , allocated_rsrcs , true  ) ;
+								audit_map( "actual resources"    , actual_rsrcs    , true  ) ;
 								audit( fd , ro , "}" , true , lvl ) ;
 							} else {
 								size_t w  = ::max<size_t>( tab                   , [&](auto const& k_e ) { return k_e.second.txt.find('\n')==Npos ? k_e .first.size() : 0 ; } ) ;
@@ -1177,38 +1181,38 @@ namespace Engine {
 										audit( fd , ro , widen(v,w2)+" : "+vd_str , true/*as_is*/ , lvl+1 ) ;
 									}
 								}
-								if ( +required_rsrcs || +allocated_rsrcs ) {
+								if ( +required_rsrcs || +actual_rsrcs ) {
 									size_t w2 = 0 ;
-									for( auto const& [k,_] : required_rsrcs  ) w2 = ::max(w2,k.size()) ;
-									for( auto const& [k,_] : allocated_rsrcs ) w2 = ::max(w2,k.size()) ;
+									for( auto const& [k,_] : required_rsrcs ) w2 = ::max(w2,k.size()) ;
+									for( auto const& [k,_] : actual_rsrcs   ) w2 = ::max(w2,k.size()) ;
 									::string hdr  ;
 									bool     both = false ;
-									if      (!allocated_rsrcs) hdr  = "required "  ;
-									else if (!required_rsrcs ) hdr  = "allocated " ;
-									else                       both = true         ;
+									if      (!actual_rsrcs  ) hdr  = "required " ;
+									else if (!required_rsrcs) hdr  = "actual "   ;
+									else                      both = true        ;
 									audit( fd , ro , ::move(hdr)+"resources :" , true/*as_is*/ , lvl ) ;
-									::string no_msg        ;
-									::string required_msg  ;
-									::string allocated_msg ;
+									::string no_msg       ;
+									::string required_msg ;
+									::string actual_msg   ;
 									if (both) {
 										int w3 = 0 ;
-										for( auto const& [k,rv] : required_rsrcs  ) if ( auto it=allocated_rsrcs.find(k) ; it==allocated_rsrcs.end() || rv!=it->second ) w3 = ::max(w3,8/*required*/ ) ;
-										for( auto const& [k,av] : allocated_rsrcs ) if ( auto it=required_rsrcs .find(k) ; it==required_rsrcs .end() || av!=it->second ) w3 = ::max(w3,9/*allocated*/) ;
+										for( auto const& [k,rv] : required_rsrcs ) if ( auto it=actual_rsrcs  .find(k) ; it==actual_rsrcs  .end() || rv!=it->second ) w3 = ::max(w3,8/*required*/) ;
+										for( auto const& [k,av] : actual_rsrcs   ) if ( auto it=required_rsrcs.find(k) ; it==required_rsrcs.end() || av!=it->second ) w3 = ::max(w3,6/*actual*/  ) ;
 										if (w3) {
-											no_msg        = "  "+widen(""         ,w3)+' ' ;
-											required_msg  = " ("+widen("required" ,w3)+')' ;
-											allocated_msg = " ("+widen("allocated",w3)+')' ;
+											no_msg       = "  "+widen(""        ,w3)+' ' ;
+											required_msg = " ("+widen("required",w3)+')' ;
+											actual_msg   = " ("+widen("actual"  ,w3)+')' ;
 										}
 									}
 									for( auto const& [k,rv] : required_rsrcs ) {
-										auto it = allocated_rsrcs.find(k) ; //!                                                                         as_is
-										if ( it!=allocated_rsrcs.end() && rv==it->second ) audit( fd , ro , widen(k,w2)+no_msg       +" : "+rv         , true , lvl+1 ) ;
-										else                                               audit( fd , ro , widen(k,w2)+required_msg +" : "+rv         , true , lvl+1 ) ;
-										if ( it!=allocated_rsrcs.end() && rv!=it->second ) audit( fd , ro , widen(k,w2)+allocated_msg+" : "+it->second , true , lvl+1 ) ;
+										auto it = actual_rsrcs.find(k) ; //!                                                                      as_is
+										if ( it!=actual_rsrcs.end() && rv==it->second ) audit( fd , ro , widen(k,w2)+no_msg       +" : "+rv      , true , lvl+1 ) ;
+										else                                            audit( fd , ro , widen(k,w2)+required_msg +" : "+rv      , true , lvl+1 ) ;
+										if ( it!=actual_rsrcs.end() && rv!=it->second ) audit( fd , ro , widen(k,w2)+actual_msg+" : "+it->second , true , lvl+1 ) ;
 									}
-									for( auto const& [k,av] : allocated_rsrcs ) {
+									for( auto const& [k,av] : actual_rsrcs ) {
 										auto it = required_rsrcs.find(k) ;
-										if ( it==required_rsrcs.end()                    ) audit( fd , ro , widen(k,w2)+allocated_msg+" : "+av         , true , lvl+1 ) ;
+										if ( it==required_rsrcs.end()                 ) audit( fd , ro , widen(k,w2)+actual_msg+" : "+av         , true , lvl+1 ) ;
 									}
 								}
 							}

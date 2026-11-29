@@ -137,7 +137,7 @@ Show various info about a job, as it last ran (unless stated otherwise):
 	Bullet B_(tmp_view)           : the name under which the tmp dir was seen by job.
 	Bullet B_(views)              : the view map as specified in the I_(views) rule attribute.
 	Bullet B_(sub_repo)           : the sub-repo in which rule was defined.
-	Bullet B_(autodep)            : the autodep method used.
+	Bullet B_(autodep)            : the autodep method used, split between B_(required autodep) and B_(actual autodep) if different.
 	bullet B_(backend)            : the backend used to launch job.
 	bullet B_(check_abs_paths)    : true if absolute paths inside the repo are checked (generate and error if found in targets).
 	Bullet B_(external_read_ok)   : true if reading outside repo and source dirs is allowed.
@@ -186,7 +186,7 @@ Show various info about a job, as it last ran (unless stated otherwise):
 	Bullet B_(start message)      : a message emitted at job start time.
 	Bullet B_(message)            : a message emitted at job end time.
 	Bullet B_(resources)          : the job resources.
-		In some cases, the atual allocated resources is different from the required resources, in which case both values are shown.
+		In some cases, the actual resources is different from the required resources, in which case both values are shown.
 	.RE
 
 	.IP

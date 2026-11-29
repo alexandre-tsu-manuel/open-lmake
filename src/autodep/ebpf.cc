@@ -203,31 +203,29 @@ void AutodepEbpf::init(Gather& gather) {
 Connected :
 	AutodepEnv const& ade = Record::s_autodep_env() ;
 	//
-	::vmap_s<bool/*add_uphill*/> abs_src_dirs_s ; abs_src_dirs_s.reserve(ade.src_dirs_s.size()) ;
-	for( ::string const& sd_s : ade.src_dirs_s ) abs_src_dirs_s.emplace_back(mk_glb(sd_s,ade.repo_root_s),true/*add_uphill*/) ;
-	//
+	struct SrcInfo {
+		EbpfRootId root_id    = 0    ;
+		bool       add_uphill = true ; // if true <=> dir is not a sub-dir of another source and super must be added to its uphill dirs
+	} ;
+	size_t            n_src_dirs     = ade.src_dirs_s.size()                      ;
+	::vmap_s<SrcInfo> abs_src_dirs_s = { {ade.repo_root_s,{+EBPF_ROOT_ID_REPO}} } ; abs_src_dirs_s.reserve(1/*repo*/+n_src_dirs) ; // repo + source dirs
+	for( size_t i : iota(n_src_dirs) )
+		abs_src_dirs_s.emplace_back( mk_glb(ade.src_dirs_s[i],ade.repo_root_s) , SrcInfo{EbpfRootId(+EBPF_ROOT_ID_SRC_DIR+i)} ) ;
+	// sort by size to simplify prefix detection
+	::sort( abs_src_dirs_s , [](::pair_s<SrcInfo> const& a,::pair_s<SrcInfo> const& b) { return a.first.size()<b.first.size() ; } ) ;
 	// detect if a source dir lies within another one, in which case we must not add uphill dirs as super-dir, as they lie within englobing source dir
-	::sort( abs_src_dirs_s , [](::pair_s<bool> const& a,::pair_s<bool> const& b) { return a.first.size()<b.first.size() ; } ) ; // sort by size to simplify prefix detection
 	for( size_t i : iota(abs_src_dirs_s.size()) )
 		for( size_t j : iota(i) )
 			if (abs_src_dirs_s[i].first.starts_with(abs_src_dirs_s[j].first)) {                                                 // i lies within j, disable uphill dirs for i
-				abs_src_dirs_s[i].second = false ;
+				abs_src_dirs_s[i].second.add_uphill = false ;
 				break ;
 			}
 	//
-	// detect if repo lies within a source dir, in which case we must not add uphill dirs as super-dir, as they lie within said source dir
-	bool add_uphill_repo = true ;
-	for( ::pair_s<bool/*add_uphill*/> const& sd_au : abs_src_dirs_s )
-		if (ade.repo_root_s.starts_with(sd_au.first)) {                                                                         // repo lies within sd, disable uphill dirs for repo
-			add_uphill_repo = false ;
-			break ;
-		}
 	//
 	ring_buf.readdir_ok = ade.readdir_ok ;
 	ring_buf.init() ;
 	ring_buf.consumer.init(gather) ;
-	/**/                                          RingBufBase::s_add_root(  EBPF_ROOT_ID_REPO      , ade.repo_root_s                  , add_uphill_repo          ) ;
-	/**/                                          RingBufBase::s_add_root(  EBPF_ROOT_ID_EXTERN    , ade.repo_root_s+PrivateAdminDirS                            ) ;
-	/**/                                          RingBufBase::s_add_root(  EBPF_ROOT_ID_EXTERN    , ade.tmp_dir_s                                               ) ;
-	for( size_t i : iota(abs_src_dirs_s.size()) ) RingBufBase::s_add_root( +EBPF_ROOT_ID_SRC_DIR+i , abs_src_dirs_s[i].first          , abs_src_dirs_s[i].second ) ;
+	/**/                                          RingBufBase::s_add_root( +EBPF_ROOT_ID_EXTERN , ade.repo_root_s+PrivateAdminDirS                 ) ;
+	/**/                                          RingBufBase::s_add_root( +EBPF_ROOT_ID_EXTERN , ade.tmp_dir_s                                    ) ;
+	for( auto const& [sd_s,si] : abs_src_dirs_s ) RingBufBase::s_add_root( si.root_id           , sd_s                             , si.add_uphill ) ;
 }

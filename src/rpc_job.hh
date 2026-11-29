@@ -42,39 +42,42 @@
 // ensure encoding is independent of compilation flags
 enum class AutodepMethod : uint8_t {
 	None
-	#if HAS_EBPF
-		, Ebpf
-	#else
-		, EbpfNotAvail
-	#endif
-	#if HAS_LD_AUDIT
-		, LdAudit
-	#else
-		, LdAuditNotAvail
-	#endif
-	, LdPreload
-	, LdPreloadJemalloc
-	, Ptrace
-	#if HAS_SECCOMP
-		, Seccomp
-	#else
-		, SeccompNotAvail
-	#endif
+,	Ebpf
+,	LdAudit
+,	LdPreload
+,	LdPreloadJemalloc
+,	Ptrace
+,	Seccomp
+//
 // aliases
 	#if HAS_LD_AUDIT
-		,	Makefile = LdAudit   // value used to read makefiles
+	,	Makefile = LdAudit // value used to read makefiles
 	#else
-		,	Makefile = LdPreload
+	,	Makefile = LdPreload
 	#endif
 	#if HAS_EBPF
-		,	Dflt = Ebpf
+	,	Dflt = Ebpf
 	#elif HAS_LD_AUDIT
-		,	Dflt = LdAudit
+	,	Dflt = LdAudit
 	#else
-		,	Dflt = LdPreload
+	,	Dflt = LdPreload
 	#endif
 } ;
 // END_OF_VERSIONING
+inline AutodepMethod mk_supported(AutodepMethod m) {
+	switch (m) {
+		#if !HAS_EBPF
+			case AutodepMethod::Ebpf    : return AutodepMethod::Ptrace    ;
+		#endif
+		#if !HAS_LD_AUDIT
+			case AutodepMethod::LdAudit : return AutodepMethod::LdPreload ;
+		#endif
+		#if !HAS_SECCOMP
+			case AutodepMethod::Seccomp : return AutodepMethod::Ptrace    ;
+		#endif
+		default : return m ;
+	}
+}
 
 // START_OF_VERSIONING REPO CACHE
 enum class BackendTag : uint8_t { // PER_BACKEND : add a tag for each backend
@@ -1029,6 +1032,7 @@ struct JobEndRpcReq : JobRpcReq {
 		::serdes( s , digest                        ) ;
 		::serdes( s , dyn_env                       ) ;
 		::serdes( s , end_date                      ) ;
+		::serdes( s , method                        ) ;
 		::serdes( s , msg_stderr                    ) ;
 		::serdes( s , os_info                       ) ;
 		::serdes( s , phy_tmp_dir_s                 ) ;
@@ -1041,22 +1045,23 @@ struct JobEndRpcReq : JobRpcReq {
 	}
 	void chk(bool for_cache=false) const ;
 	// services
-	void cache_cleanup() ;                       // clean up info before uploading to cache
+	void cache_cleanup() ;                        // clean up info before uploading to cache
 	// data
 	// START_OF_VERSIONING REPO CACHE
-	in_addr_t                cache_addr    = 0 ; // report back used address
+	in_addr_t                cache_addr    = 0  ; // report back used address
 	JobDigest<>              digest        ;
-	::vmap_ss                dyn_env       ;     // env variables computed in job_exec
+	::vmap_ss                dyn_env       ;      // env variables computed in job_exec
 	Time::Pdate              end_date      ;
+	AutodepMethod            method        = {} ;
 	MsgStderr                msg_stderr    ;
 	::string                 os_info       ;
 	::string                 phy_tmp_dir_s ;
 	JobStats                 stats         ;
 	::string                 stdout        ;
-	Disk::DiskSz             total_sz      = 0 ;
-	Disk::DiskSz             total_z_sz    = 0 ;
+	Disk::DiskSz             total_sz      = 0  ;
+	Disk::DiskSz             total_z_sz    = 0  ;
 	::vector<UserTraceEntry> user_trace    ;
-	int                      wstatus       = 0 ;
+	int                      wstatus       = 0  ;
 	// END_OF_VERSIONING)
 } ;
 

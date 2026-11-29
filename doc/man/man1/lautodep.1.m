@@ -88,7 +88,7 @@ Dont erase tmp dir after execution.
 Item(B_(-l) I_(key),B_(--link-support)=I_(key))
 Mimic setting the config attribute B_(link_support)=I_(key).
 
-Item(B_(-m) I_(key),B_(--autodep-method)=I_(key))
+Item(B_(-m) I_(key),B_(--autodep)=I_(key))
 Mimic setting the rule attribute B_(autodep)=I_(key).
 
 Item(B_(-M),B_(--mount-chroot-ok))

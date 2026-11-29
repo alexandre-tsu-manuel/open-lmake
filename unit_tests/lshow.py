@@ -194,7 +194,7 @@ else :
 		) :
 			assert w in x , f'in lshow -i : missing {w} in\n{x}'
 		assert e['job']=='hello+world_sh' and len(e['ids'])==3 and e['required by']=='dut' and e['reason']=='job was never run' and e['status']=='ok' and e['rc']=='ok'
-		assert e['required resources']=={'cpu':1} and e['allocated resources']=={'cpu':1}
+		assert e['required resources']=={'cpu':1} and e['actual resources']=={'cpu':1}
 
 		x,px = lshow( ('-D','--inv-deps') , 'hello' )
 		assert 'hello+world_sh' in x and 'hello+world_py' in x

@@ -1,15 +1,15 @@
 #include "version.hh"
 namespace Version {
-	uint64_t    constexpr Cache = 67      ; // c11aa225466d468615e24705d717b210
+	uint64_t    constexpr Cache = 68      ; // bbe4bcdd2e2473a3c1f1cecb919f49e3
 	uint64_t    constexpr Codec = 3       ; // 14f6466440812eb056085e97f4b8bcb7
-	uint64_t    constexpr Repo  = 72      ; // 44b485a7191b07de4e08de973fe8a98b
+	uint64_t    constexpr Repo  = 73      ; // e45d7a0cc9c03763e5e1f2f7b7e006fd
 	uint64_t    constexpr Job   = 39      ; // afb483aeb5822d93e10926e1cb0634aa
 	const char* const     Major = "26.11" ;
 	uint64_t    constexpr Tag   = 0       ;
 }
 
 // ********************************************
-// * Cache : c11aa225466d468615e24705d717b210 *
+// * Cache : bbe4bcdd2e2473a3c1f1cecb919f49e3 *
 // ********************************************
 //
 //	// START_OF_VERSIONING CACHE
@@ -390,36 +390,25 @@ namespace Version {
 //	// ensure encoding is independent of compilation flags
 //	enum class AutodepMethod : uint8_t {
 //		None
-//		#if HAS_EBPF
-//			, Ebpf
-//		#else
-//			, EbpfNotAvail
-//		#endif
-//		#if HAS_LD_AUDIT
-//			, LdAudit
-//		#else
-//			, LdAuditNotAvail
-//		#endif
-//		, LdPreload
-//		, LdPreloadJemalloc
-//		, Ptrace
-//		#if HAS_SECCOMP
-//			, Seccomp
-//		#else
-//			, SeccompNotAvail
-//		#endif
+//	,	Ebpf
+//	,	LdAudit
+//	,	LdPreload
+//	,	LdPreloadJemalloc
+//	,	Ptrace
+//	,	Seccomp
+//	//
 //	// aliases
 //		#if HAS_LD_AUDIT
-//			,	Makefile = LdAudit   // value used to read makefiles
+//		,	Makefile = LdAudit // value used to read makefiles
 //		#else
-//			,	Makefile = LdPreload
+//		,	Makefile = LdPreload
 //		#endif
 //		#if HAS_EBPF
-//			,	Dflt = Ebpf
+//		,	Dflt = Ebpf
 //		#elif HAS_LD_AUDIT
-//			,	Dflt = LdAudit
+//		,	Dflt = LdAudit
 //		#else
-//			,	Dflt = LdPreload
+//		,	Dflt = LdPreload
 //		#endif
 //	} ;
 //	// END_OF_VERSIONING
@@ -726,19 +715,20 @@ namespace Version {
 //		Zlvl                                    zlvl             {}                    ;
 //		// END_OF_VERSIONING
 //		// START_OF_VERSIONING REPO CACHE
-//		in_addr_t                cache_addr    = 0 ; // report back used address
+//		in_addr_t                cache_addr    = 0  ; // report back used address
 //		JobDigest<>              digest        ;
-//		::vmap_ss                dyn_env       ;     // env variables computed in job_exec
+//		::vmap_ss                dyn_env       ;      // env variables computed in job_exec
 //		Time::Pdate              end_date      ;
+//		AutodepMethod            method        = {} ;
 //		MsgStderr                msg_stderr    ;
 //		::string                 os_info       ;
 //		::string                 phy_tmp_dir_s ;
 //		JobStats                 stats         ;
 //		::string                 stdout        ;
-//		Disk::DiskSz             total_sz      = 0 ;
-//		Disk::DiskSz             total_z_sz    = 0 ;
+//		Disk::DiskSz             total_sz      = 0  ;
+//		Disk::DiskSz             total_z_sz    = 0  ;
 //		::vector<UserTraceEntry> user_trace    ;
-//		int                      wstatus       = 0 ;
+//		int                      wstatus       = 0  ;
 //		// END_OF_VERSIONING)
 //	// START_OF_VERSIONING CACHE JOB REPO
 //	enum class Dflag : uint8_t { // flags for deps, recorded in server book-keeping
@@ -1220,7 +1210,7 @@ namespace Version {
 //		// END_OF_VERSIONING
 
 // *******************************************
-// * Repo : 44b485a7191b07de4e08de973fe8a98b *
+// * Repo : e45d7a0cc9c03763e5e1f2f7b7e006fd *
 // *******************************************
 //
 //	// START_OF_VERSIONING CACHE REPO
@@ -2034,36 +2024,25 @@ namespace Version {
 //	// ensure encoding is independent of compilation flags
 //	enum class AutodepMethod : uint8_t {
 //		None
-//		#if HAS_EBPF
-//			, Ebpf
-//		#else
-//			, EbpfNotAvail
-//		#endif
-//		#if HAS_LD_AUDIT
-//			, LdAudit
-//		#else
-//			, LdAuditNotAvail
-//		#endif
-//		, LdPreload
-//		, LdPreloadJemalloc
-//		, Ptrace
-//		#if HAS_SECCOMP
-//			, Seccomp
-//		#else
-//			, SeccompNotAvail
-//		#endif
+//	,	Ebpf
+//	,	LdAudit
+//	,	LdPreload
+//	,	LdPreloadJemalloc
+//	,	Ptrace
+//	,	Seccomp
+//	//
 //	// aliases
 //		#if HAS_LD_AUDIT
-//			,	Makefile = LdAudit   // value used to read makefiles
+//		,	Makefile = LdAudit // value used to read makefiles
 //		#else
-//			,	Makefile = LdPreload
+//		,	Makefile = LdPreload
 //		#endif
 //		#if HAS_EBPF
-//			,	Dflt = Ebpf
+//		,	Dflt = Ebpf
 //		#elif HAS_LD_AUDIT
-//			,	Dflt = LdAudit
+//		,	Dflt = LdAudit
 //		#else
-//			,	Dflt = LdPreload
+//		,	Dflt = LdPreload
 //		#endif
 //	} ;
 //	// END_OF_VERSIONING
@@ -2370,19 +2349,20 @@ namespace Version {
 //		Zlvl                                    zlvl             {}                    ;
 //		// END_OF_VERSIONING
 //		// START_OF_VERSIONING REPO CACHE
-//		in_addr_t                cache_addr    = 0 ; // report back used address
+//		in_addr_t                cache_addr    = 0  ; // report back used address
 //		JobDigest<>              digest        ;
-//		::vmap_ss                dyn_env       ;     // env variables computed in job_exec
+//		::vmap_ss                dyn_env       ;      // env variables computed in job_exec
 //		Time::Pdate              end_date      ;
+//		AutodepMethod            method        = {} ;
 //		MsgStderr                msg_stderr    ;
 //		::string                 os_info       ;
 //		::string                 phy_tmp_dir_s ;
 //		JobStats                 stats         ;
 //		::string                 stdout        ;
-//		Disk::DiskSz             total_sz      = 0 ;
-//		Disk::DiskSz             total_z_sz    = 0 ;
+//		Disk::DiskSz             total_sz      = 0  ;
+//		Disk::DiskSz             total_z_sz    = 0  ;
 //		::vector<UserTraceEntry> user_trace    ;
-//		int                      wstatus       = 0 ;
+//		int                      wstatus       = 0  ;
 //		// END_OF_VERSIONING)
 //	// START_OF_VERSIONING CACHE JOB REPO
 //	enum class Dflag : uint8_t { // flags for deps, recorded in server book-keeping
