@@ -130,7 +130,14 @@ void DeflateFd::send_from( Fd fd_ , size_t sz ) {
 		}
 	} else {
 		if (_flush(sz)) {                size_t c=fd_.read_to({_buf+_pos,sz})               ; throw_unless(c==sz,"missing ",sz-c," bytes from ",fd) ; _pos+=c  ; } // small : put in _buf
-		else            { SWEAR(!_pos) ; size_t c=::sendfile(self,fd_,nullptr/*offset*/,sz) ; throw_unless(c==sz,"missing ",sz-c," bytes from ",fd) ; z_sz+=sz ; } // large : send directly
+		else {                                                                                                                                                     // large : send directly
+			SWEAR(!_pos) ;
+			for( size_t done=0 ; done<sz ;) {                                                                                         // sendfile transfers at most 0x7ffff000 bytes per call
+				ssize_t c = ::sendfile(self,fd_,nullptr/*offset*/,sz-done) ; throw_unless(c>0,"missing ",sz-done," bytes from ",fd) ;
+				done += c ;
+			}
+			z_sz += sz ;
+		}
 	}
 }
 
@@ -304,7 +311,7 @@ void InflateFd::receive_to( Fd fd_ , size_t sz ) {
 		}
 	} else {
 		size_t cnt = ::min( sz , _len ) ;
-		if (cnt) {                                                                                                           // gather available data from _buf
+		if (cnt) {                                                                                                                // gather available data from _buf
 			fd_.write({_buf+_pos,cnt}) ;
 			_pos += cnt ;
 			_len -= cnt ;
@@ -312,9 +319,12 @@ void InflateFd::receive_to( Fd fd_ , size_t sz ) {
 		}
 		if (sz) {
 			SWEAR( !_len , _len ) ;
-			if (sz>=DiskBufSz) {                                                                                             // large data : transfer directly fd to fd
-				size_t c = ::sendfile(fd_,self,nullptr,sz) ; throw_unless(c   ==sz,"missing ",sz-c   ," bytes from ",self) ;
-			} else {                                                                                                         // small data : bufferize
+			if (sz>=DiskBufSz) {                                                                                                  // large data : transfer directly fd to fd
+				for( size_t done=0 ; done<sz ;) {                                                                                 // sendfile transfers at most 0x7ffff000 bytes per call
+					ssize_t c = ::sendfile(fd_,self,nullptr,sz-done) ; throw_unless(c>0,"missing ",sz-done," bytes from ",self) ;
+					done += c ;
+				}
+			} else {                                                                                                              // small data : bufferize
 				_len = AcFd::read_to({_buf,DiskBufSz}) ;     throw_unless(_len>=sz,"missing ",sz-_len," bytes from ",self) ;
 				fd_.write({_buf,sz}) ;
 				_pos  = sz ;
