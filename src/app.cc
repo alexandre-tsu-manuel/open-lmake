@@ -80,6 +80,7 @@ bool/*read_only*/ app_init(AppInitAction const& action) {
 	//
 	::set_terminate(_terminate) ;
 	for( int sig : iota(1,NSIG) ) if (is_sig_sync(sig)) set_sig_handler<_crash_handler>(sig) ;                // catch all synchronous signals so as to generate a backtrace
+	set_sig_handler<SIG_DFL>(SIGCHLD) ;                                                                       // if inherited as ignored, children are reaped by the kernel and we can neither wait for them nor be notified
 	//
 	bool     read_only = false     ;                                                                          // unless proven read-only, assume we can write traces
 	::string exe_path  = get_exe() ;
