@@ -8,9 +8,10 @@ docker_from = 'opensuse/leap:15.5'
 compulsory = (
 	'gcc13-c++'
 ,	'git'
-,	'groff m4'
+,	'groff'
 ,	'gzip'
 ,	'hostname'
+,	'm4'
 ,	'python3-devel'
 ,	'tar'
 ,	'wget'
@@ -25,14 +26,14 @@ optional = (
 ancillary = (
 	'gdb'
 ,	'sudo'
-,	'vi'
+,	'vim'
 )
 
 cmd = f'''
-		zypper refresh                 \\
-	&&	zypper update -y               \\
-	&&	zypper install -y gcc-c++ make \\
-	&&	zypper install -y              \\
+		zypper refresh                            \\
+	&&	zypper update -y                          \\
+	&&	zypper install -y gcc-c++ make util-linux \\
+	&&	zypper install -y                         \\
 			{' '.join(compulsory)} \\
 			{' '.join(optional  )} \\
 			{' '.join(ancillary )}

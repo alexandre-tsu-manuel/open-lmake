@@ -3,14 +3,16 @@
 # This program is free software: you can redistribute/modify under the terms of the GPL-v3 (https://www.gnu.org/licenses/gpl-3.0.html).
 # This program is distributed WITHOUT ANY WARRANTY, without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
-docker_from = 'centos:7'
+docker_from   = 'centos:7'
+qemu_base_img = 'CentOS-7-x86_64-GenericCloud-2211.qcow2c'
 
 compulsory = (
 	'devtoolset-11'
-,	'epel-release'
 ,	'git'
-,	'groff m4'
+,	'groff'
+,	'm4'
 ,	'python3 python3-devel'
+,	'tini'
 ,	'wget'
 )
 
@@ -43,6 +45,7 @@ cmd = f'''
 	&&	yum install -y centos-release-scl                                                                                                             \\
 	&&	sed -i -e 's!^mirrorlist=!#mirrorlist=!' -e 's!^#\\? *baseurl=http://mirror!baseurl=http://vault!' /etc/yum.repos.d/CentOS-SCLo-scl-rh.repo   \\
 	&&	sed -i -e 's!^mirrorlist=!#mirrorlist=!' -e 's!^#\\? *baseurl=http://mirror!baseurl=http://vault!' /etc/yum.repos.d/CentOS-SCLo-scl.repo      \\
+	&&	yum install -y epel-release                                                                                                                   \\
 	&&	yum install -y \\
 			{' '.join(compulsory)} \\
 			{' '.join(optional  )} \\

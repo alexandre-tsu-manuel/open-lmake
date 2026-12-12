@@ -10,9 +10,9 @@ compulsory = (
 ,	'findutils'
 ,	'gcc gcc-c++ libstdc++-static'
 ,	'git'
-,	'groff m4'
+,	'groff'
 ,	'hostname'
-,	'procps-ng'
+,	'm4'
 ,	'python3 python3-devel'
 ,	'wget'
 )
@@ -23,10 +23,15 @@ optional = (
 #,	'slurm slurm-slurmd slurm-libpmi slurm-munge slurm-devel # does not work'
 )
 
+ancillary = (
+	'procps-ng'
+,)
+
 cmd = f'''
 		dnf update  -y \\
 	&&	dnf install -y \\
 			{' '.join(compulsory)} \\
 			{' '.join(optional  )} \\
+			{' '.join(ancillary )} \\
 	&&	dnf clean all
 '''

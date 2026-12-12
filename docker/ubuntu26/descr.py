@@ -3,17 +3,21 @@
 # This program is free software: you can redistribute/modify under the terms of the GPL-v3 (https://www.gnu.org/licenses/gpl-3.0.html).
 # This program is distributed WITHOUT ANY WARRANTY, without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
-docker_from = 'ubuntu:26.04'
+docker_from   = 'ubuntu:26.04'
+qemu_base_img = 'ubuntu-26.04-server-cloudimg-amd64.img'
 
 compulsory = (
 	'git'
-,	'groff m4'
+,	'groff'
+,	'm4'
 ,	'python3-dev'
+,	'tini'
 ,	'wget'
 )
 
 optional = (
-	'clang'
+	'bpftool libbpf-dev'
+,	'clang'
 ,	'gcc-16 g++-16'
 ,	'libpcre2-dev'
 ,	'libslurm-dev'
@@ -24,7 +28,8 @@ optional = (
 # not necessary for lmake
 ancillary = (
 	'gdb'
-,)
+,	'vim'
+)
 
 debian = (
 	'dh-make devscripts debhelper equivs apparmor dh-apparmor'

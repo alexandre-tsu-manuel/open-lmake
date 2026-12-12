@@ -8,8 +8,9 @@ docker_from = 'debian:bookworm-slim'
 compulsory = (
 	'diffutils'
 ,	'git'
-,	'groff m4'
+,	'groff'
 ,	'hostname'
+,	'm4'
 ,	'python3-dev'
 ,	'wget'
 )
@@ -19,14 +20,14 @@ optional = (
 ,	'libpcre2-dev'
 ,	'libslurm-dev'
 ,	'libzstd-dev'
-,	'procps'
 ,	'python3-venv'
 )
 
 # not necessary for lmake
 ancillary = (
 	'gdb'
-,)
+,	'procps'
+)
 
 # necessary to build and install debian package
 debian = (

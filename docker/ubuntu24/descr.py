@@ -11,7 +11,8 @@ docker_from = 'ubuntu:24.04'
 
 compulsory = (
 	'git'
-,	'groff m4'
+,	'groff'
+,	'm4'
 ,	'python3-dev'
 ,	'wget'
 )

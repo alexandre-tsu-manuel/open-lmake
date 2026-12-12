@@ -8,7 +8,9 @@ docker_from = 'rockylinux:8'
 compulsory = (
 	'gcc-toolset-11 gcc-toolset-11-gdb'
 ,	'git'
-,	'groff m4'
+,	'groff'
+,	'm4'
+,	'passwd'
 ,	'python3 python3-devel'
 ,	'wget'
 )

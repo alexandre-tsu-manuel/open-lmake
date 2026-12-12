@@ -10,8 +10,9 @@ compulsory = (
 ,	'findutils'
 ,	'gcc gcc-c++ libstdc++-static'
 ,	'git'
-,	'groff m4'
+,	'groff'
 ,	'hostname'
+,	'm4'
 ,	'procps-ng'
 ,	'python3 python3-devel'
 ,	'wget'
@@ -19,6 +20,10 @@ compulsory = (
 
 optional = (
 	'pcre2 pcre2-devel'
+,)
+
+ancillary = (
+	'procps-ng'
 ,)
 
 cmd = f'''
@@ -29,5 +34,6 @@ cmd = f'''
 	&&	dnf install -y                               \\
 			{' '.join(compulsory)} \\
 			{' '.join(optional  )} \\
+			{' '.join(ancillary )} \\
 	&&	dnf clean all
 '''

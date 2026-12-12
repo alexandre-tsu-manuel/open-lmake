@@ -7,7 +7,8 @@ docker_from = 'ubuntu:20.04'
 
 compulsory = (
 	'git'
-,	'groff m4'
+,	'groff'
+,	'm4'
 ,	'python3-dev'
 ,	'wget'
 )

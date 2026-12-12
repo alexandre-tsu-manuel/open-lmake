@@ -3,13 +3,18 @@
 # This program is free software: you can redistribute/modify under the terms of the GPL-v3 (https://www.gnu.org/licenses/gpl-3.0.html).
 # This program is distributed WITHOUT ANY WARRANTY, without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
-docker_from = 'rockylinux:9'
+docker_from   = 'rockylinux:9'
+qemu_base_img = 'Rocky-9-GenericCloud-Base-9.9-20261112.0.x86_64.qcow2'
 
 compulsory = (
 	'gcc gcc-c++ libstdc++-static'
 ,	'git'
-,	'groff m4'
+,	'groff'
+,	'kmod'
+,	'm4'
+,	'passwd'
 ,	'python3 python3-devel'
+,	'tini'
 ,	'wget'
 )
 

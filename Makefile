@@ -954,19 +954,22 @@ lmake_env/tok : $(LMAKE_ALL_FILES) lmake_env/stamp lmake_env/Lmakefile.py
 	mv $(@F).tmp $(@F)
 
 #
-# dockers
+# dockers & qemu
 #
 
-%/dockerfile : %/descr.py docker/gen_dockerfile.py
-	@echo generate docker file $@
-	@PYTHONPATH= $(PYTHON) docker/gen_dockerfile.py $< >$@
+DOCKER : $(DOCKER_FILES:%/descr.py=%/root)
+
+%/dockerfile : %/descr.py docker/dockerfile.py
+	@echo generate docker file to $@
+	@PYTHONPATH= $(PYTHON) docker/dockerfile.py $< >$@
 
 %/docker_stamp : %/dockerfile
 	@echo build docker $(*F)
+	@mkdir -p $*/docker-empty
 	@$(SUDO) -p "docker build $(*F)" bash -c ' \
-			docker rm     $(*F)_container              \
-		;	docker build  -f $< -t $(*F) $(*D)         \
-		&&	docker create --name $(*F)_container $(*F) \
+			docker rm     $(*F)_container 2>/dev/null    \
+		;	docker build  -f $< -t $(*F) $*/docker-empty \
+		&&	docker create --name $(*F)_container $(*F)   \
 	'
 	@>$@
 
@@ -975,7 +978,23 @@ lmake_env/tok : $(LMAKE_ALL_FILES) lmake_env/stamp lmake_env/Lmakefile.py
 	@rm -f $@
 	@r=$$($(SUDO) -p "generate docker root fs $@" docker/gen_root $(*F)) ; [ "$$r" ] && echo "$$r" >$@
 
-DOCKER : $(DOCKER_FILES:%/descr.py=%/root)
+%/gen_qemu_img : %/descr.py %/root docker/gen_qemu_img.py
+	@echo generate gen qemu image script to $@
+	@PYTHONPATH= $(PYTHON) docker/gen_qemu_img.py $*/descr.py $*/root $*/qemu_img $(*F) >$@
+	@chmod +x $@
+
+%/qemu_img : %/gen_qemu_img
+	@echo generate qemu image to $@-\*
+	@./$<
+	@>$@
+%/qemu_img-initrd.img : %/qemu_img ;+
+%/qemu_img-root.qcow2 : %/qemu_img ;+
+%/qemu_img-vmlinuz    : %/qemu_img ;+
+
+%/launch_qemu : %/descr.py %/qemu_img docker/launch_qemu.py
+	@echo generate launch qemu script to $@
+	@PYTHONPATH= $(PYTHON) docker/launch_qemu.py $*/descr.py $*/qemu_img $(*F) >$@
+	@chmod +x $@
 
 #
 # doc

@@ -15,7 +15,7 @@ root=$cache_dir/$crc
 [ -d $root ] || {
 	mkdir -p $root
 	docker export $container | tar -xf - -C $root
-	chmod -R a-w $root
+	chmod -R a+Xr $root
 }
 
 echo $(realpath $root)

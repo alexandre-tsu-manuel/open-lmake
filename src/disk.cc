@@ -386,22 +386,31 @@ namespace Disk {
 	}
 
 	void rename( FileRef src , FileRef dst , _CreatAction action ) {
-		static constexpr uint8_t BusyRetryCnt = 10                ;
-		static constexpr Delay   BusyRetryDly { New , 1'000'000 } ;                                                                     // 1ms
 		if (action.sync_guard) {
 			action.sync_guard->update(src) ;
 			action.sync_guard->change(dst) ;
 		}
-		uint8_t busy_retry_cnt = BusyRetryCnt ;
-		bool    made_dir       = false        ;
+		bool made_dir = false ;
 	Retry :
-		int rc = ::renameat( src.at , src.file.c_str() , dst.at , dst.file.c_str() ) ;
+		int rc = ::renameat( src.at,src.file.c_str() , dst.at,dst.file.c_str() ) ;
 		if (rc!=0) {
-			switch (errno) {
-				case EBUSY  : if ( busy_retry_cnt             ) { BusyRetryDly.sleep_for()  ; busy_retry_cnt-- ; goto Retry ; } break ; // error may disappear spontaneously
-				case ENOENT : if ( !made_dir && action.mk_dir ) { dir_guard( dst , action ) ; made_dir = true  ; goto Retry ; } break ; // hope error is due to destination
-			DN}
-			throw cat("cannot rename (",StrErr(),") ",src," into ",dst) ;
+			if (errno==EBUSY) {                                                                                    // rename may be busy while equivalent link/unlink may work
+				rc = ::linkat( src.at,src.file.c_str() , dst.at,dst.file.c_str() , 0/*flags*/ ) ;
+				if (rc==EEXIST) {
+					/**/       rc = ::unlinkat( dst.at,dst.file.c_str() ,                           0/*flags*/ ) ; // rename replaces dest, but link does not, so unlink first
+					if (rc==0) rc = ::linkat  ( src.at,src.file.c_str() , dst.at,dst.file.c_str() , 0/*.    */ ) ;
+				}
+				if (rc==0) rc    = ::unlinkat( src.at,src.file.c_str() , 0/*flags*/ ) ;
+				if (rc!=0) errno = EBUSY                                              ;                            // fallback failed, restore original error
+			}
+			if (rc!=0) {                                                                                           // redo test after having tried to fix error
+				if ( errno==ENOENT && !made_dir && action.mk_dir ) {                                               // hope error is due to destination
+					dir_guard( dst , action ) ;
+					made_dir = true  ;
+					goto Retry ;
+				}
+				throw cat("cannot rename (",StrErr(),") ",src," into ",dst) ;
+			}
 		}
 	}
 

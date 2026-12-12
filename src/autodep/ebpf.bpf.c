@@ -44,8 +44,8 @@
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
 #include <bpf/bpf_core_read.h>
-#include <errno.h>
-#include <sys/syscall.h> // for SYS_* macros
+#include <linux/errno.h>
+#include <linux/unistd.h> // for __NR_* macros
 
 #include "sys_config.h"
 
@@ -290,9 +290,8 @@ static __always_inline void _handle_err( EbpfEvent* ev , int rc , bool expect_ex
 		case   -ENOSPC       :
 		case   -ENFILE       :
 		case   -ENOMEM       :
-		case   -ENOTSUP      :                  ev->hdr.kind      = EBPF_NOP          ; break ; // these imply no file access
-		//case -EOPNOTSUPP   : ==-ENOTSUP
-		default            : ;
+		case   -EOPNOTSUPP   :                  ev->hdr.kind      = EBPF_NOP          ; break ; // these imply no file access
+		default              : ;
 	}
 }
 
@@ -1132,8 +1131,8 @@ static __always_inline const char* io_get_path_##typ##_##sfx(struct io_##typ* re
 		EbpfEvent* ev     = &tv->ev        ;                                                                                        \
 		IoCtx    * io_ctx = get_io_ctx(tv) ; if (!io_ctx    ) return 0 ;                                                            \
 		/**/                                 if (io_ctx->key) return 0 ;                                                            \
-		ev->hdr.kind    = EBPF_NOP   ;                                                                                              \
-		ev->hdr.syscall = SYS_##name ;                                                                                              \
+		ev->hdr.kind    = EBPF_NOP    ;                                                                                             \
+		ev->hdr.syscall = __NR_##name ;                                                                                             \
 		_reset_ev(tv) ;                /* ensure last_lnk_root_id info is reset on all io_uring commands, even if not tracked */    \
 		/**/                                                                                                                        \
 		struct io_##typ* req               = (struct io_##typ*)(req_+0)                                   ;                         \
@@ -1183,8 +1182,8 @@ static __always_inline const char* io_get_path_##typ##_##sfx(struct io_##typ* re
 		EbpfEvent* ev     = &tv->ev        ;                                                                                     \
 		IoCtx    * io_ctx = get_io_ctx(tv) ; if (!io_ctx    ) return 0 ;                                                         \
 		/**/                                 if (io_ctx->key) return 0 ;                                                         \
-		ev->hdr.kind    = EBPF_NOP   ;                                                                                           \
-		ev->hdr.syscall = SYS_##name ;                                                                                           \
+		ev->hdr.kind    = EBPF_NOP    ;                                                                                          \
+		ev->hdr.syscall = __NR_##name ;                                                                                          \
 		_reset_ev(tv) ;                /* ensure last_lnk_root_id info is reset on all io_uring commands, even if not tracked */ \
 		/**/                                                                                                                     \
 		struct io_##typ* req           = (struct io_##typ*)(req_+0)                                    ;                         \

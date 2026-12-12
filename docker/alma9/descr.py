@@ -8,7 +8,9 @@ docker_from = 'almalinux:9'
 compulsory = (
 	'gcc gcc-c++ libstdc++-static'
 ,	'git'
-,	'groff m4'
+,	'groff'
+,	'm4'
+,	'passwd'
 ,	'python3 python3-devel'
 ,	'wget'
 )
