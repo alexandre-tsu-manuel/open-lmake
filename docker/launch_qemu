@@ -1,0 +1,21 @@
+#!/bin/bash -e
+# This file is part of the open-lmake distribution (git@github.com:doliam-xtech/open-lmake.git)
+# Copyright (c) 2023-2026 Doliam
+# This program is free software: you can redistribute/modify under the terms of the GPL-v3 (https://www.gnu.org/licenses/gpl-3.0.html).
+# This program is distributed WITHOUT ANY WARRANTY, without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+eval $(getent passwd $(id -u) | awk -F: '{ printf("home=%s\n",$6) ; }')
+img=$1
+name=$2
+
+qemu-system-x86_64 \
+	-enable-kvm                                                         \
+	-cpu        host                                                    \
+	-m          8G                                                      \
+	-smp        4                                                       \
+	-name       $name                                                   \
+	-kernel     $img-vmlinuz                                            \
+	-initrd     $img-initrd.img                                         \
+	-append     "root=/dev/vda rw console=ttyS0 init=/usr/sbin/init.sh" \
+	-drive      file=$img-root.qcow2,if=virtio                          \
+	-nographic

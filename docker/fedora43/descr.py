@@ -27,11 +27,10 @@ ancillary = (
 	'procps-ng'
 ,)
 
-cmd = f'''
-		dnf update  -y \\
-	&&	dnf install -y \\
-			{' '.join(compulsory)} \\
-			{' '.join(optional  )} \\
-			{' '.join(ancillary )} \\
-	&&	dnf clean all
-'''
+cmds = (
+	'dnf update  -y'
+,	f"dnf install -y {' '.join(compulsory)}"
+,	f"dnf install -y {' '.join(optional  )}"
+,	f"dnf install -y {' '.join(ancillary )}"
+,	'dnf clean all'
+)

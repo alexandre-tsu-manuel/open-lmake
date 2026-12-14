@@ -3,8 +3,8 @@
 # This program is free software: you can redistribute/modify under the terms of the GPL-v3 (https://www.gnu.org/licenses/gpl-3.0.html).
 # This program is distributed WITHOUT ANY WARRANTY, without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
-docker_from   = 'ubuntu:26.04'
-qemu_base_img = 'ubuntu-26.04-server-cloudimg-amd64.img'
+docker_from = 'ubuntu:26.04'
+release     = '7.0.0-43-generic'
 
 compulsory = (
 	'git'
@@ -16,19 +16,20 @@ compulsory = (
 )
 
 optional = (
-	'bpftool libbpf-dev'
-,	'clang'
-,	'gcc-16 g++-16'
+	'gcc-16 g++-16'
 ,	'libpcre2-dev'
 ,	'libslurm-dev'
 ,	'libzstd-dev'
 ,	'python3-venv'
 )
 
-# not necessary for lmake
-ancillary = (
-	'gdb'
-,	'vim'
+qemu = (
+	'clang'               # necessary to compile ebpf
+,	'libbpf-dev'          # ebpf only works on qemu
+,	'linux-image-generic'
+,	'linux-tools-common'
+,	'linux-tools-generic'
+,	'sudo'
 )
 
 debian = (
@@ -37,13 +38,27 @@ debian = (
 ,	'sudo'
 )
 
-cmd = f'''
+# not necessary for lmake
+ancillary = (
+	'gdb'
+,	'vim'
+)
+
+# tiny-initramfs (loaded from linux-* package) does not handle compression properly, replace it with initramfs-tools
+cmds = (
+	'''
 		apt-get update --fix-missing       \\
-	&&	apt-get install -y build-essential \\
-	&&	apt-get install -y                 \\
-			{' '.join(compulsory)} \\
-			{' '.join(optional  )} \\
-			{' '.join(ancillary )} \\
-			{' '.join(debian    )} \\
-	&&	apt-get clean
-'''
+	&&	apt-get install -y build-essential
+	'''
+,	f"apt-get install -y {' '.join(compulsory)}"
+,	f"apt-get install -y {' '.join(optional  )}"
+,	f"apt-get install -y {' '.join(qemu      )}"
+,	f"apt-get install -y {' '.join(debian    )}"
+,	f"apt-get install -y {' '.join(ancillary )}"
+	# tiny-initramfs (loaded from linux-* package) does not handle compression properly, replace it with initramfs-tools
+,	'''
+		apt-get install -y --no-install-recommends initramfs-tools                    \\
+	&&	apt-get purge   -y                         tiny-initramfs tiny-initramfs-core
+	'''
+,	'apt-get clean'
+)

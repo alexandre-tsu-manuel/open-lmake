@@ -29,12 +29,13 @@ ancillary = (
 ,	'vim'
 )
 
-cmd = f'''
+cmds = (
+	'''
 		zypper refresh                            \\
 	&&	zypper update -y                          \\
-	&&	zypper install -y gcc-c++ make util-linux \\
-	&&	zypper install -y                         \\
-			{' '.join(compulsory)} \\
-			{' '.join(optional  )} \\
-			{' '.join(ancillary )}
-'''
+	&&	zypper install -y gcc-c++ make util-linux
+	'''
+,	f"zypper install -y {' '.join(compulsory)}"
+,	f"zypper install -y {' '.join(optional  )}"
+,	f"zypper install -y {' '.join(ancillary )}"
+)

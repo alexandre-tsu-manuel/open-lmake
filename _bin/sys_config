@@ -556,22 +556,24 @@ EOF
 HAS_SECCOMP=$(ok cc -c -o /dev/null -xc has_seccomp.c )
 
 #
-# EBPF (HAS_EBPF+EBPF_CLANG+EBPF_INC_DIR)
+# EBPF (HAS_EBPF+EBPF_CLANG+EBPF_INC)
 #
 gather_ebpf_info() {
 	EBPF_CLANG=${EBPF_CLANG:-clang}
 	case "$(basename $EBPF_CLANG)" in
 		clang* ) ;;
-		*      ) echo "\$EBPF_CLANG=$EBPF_CLANG cannot be recognized as a clang compiler" >>$ERR_FILE ; return 1 ;;
+		*      ) echo "\$EBPF_CLANG=$EBPF_CLANG cannot be recognized as a clang compiler" >>$SUM_FILE ; return 1 ;;
 	esac
-	EBPF_CLANG=$( type -p $EBPF_CLANG || : )
-	[ "$EBPF_CLANG" ] || { echo $EBPF_CLANG not found >>$ERR_FILE ; return 1 ; }
+	ebpf_clang=$( type -p $EBPF_CLANG || : )
+	[ "$ebpf_clang" ] || { echo $EBPF_CLANG not found >>$SUM_FILE ; return 1 ; }
+	EBPF_CLANG=$ebpf_clang
 	EBPF_CLANG_VERSION=$($EBPF_CLANG -dumpversion)                               # outputs either major version or full version, depending on flavors and versions
-	EBPF_CLANG_VERSION=${EBPF_CLANG_VERSION%%.*}                                                                                     # strip minor if present
-	[ "$EBPF_CLANG_VERSION" ]        || { echo cannot determine version of $EBPF_CLANG                     >>$ERR_FILE ; return 1 ; }
-	[[ $EBPF_CLANG_VERSION -ge 20 ]] || { echo $EBPF_CLANG version $EBPF_CLANG_VERSION must be at least 20 >>$ERR_FILE ; return 1 ; }
+	EBPF_CLANG_VERSION=${EBPF_CLANG_VERSION%%.*}                                                                                      # strip minor if present
+	[ "$EBPF_CLANG_VERSION" ]        || { echo cannot determine version of $EBPF_CLANG                     >>$SUM_FILE ; return 1 ; }
+	[[ $EBPF_CLANG_VERSION -ge 20 ]] || { echo $EBPF_CLANG version $EBPF_CLANG_VERSION must be at least 20 >>$SUM_FILE ; return 1 ; }
 
-	EBPF_INC_DIR=$($EBPF_CLANG -E -v -xc - </dev/null 2>&1 | grep '^ /usr/include/' | sed 's: ::') # asm/types.h lies in the multi-arch dir, which is not searched when targeting bpf
+	ebpf_inc_dir=$($EBPF_CLANG -E -v -xc - </dev/null 2>&1 | grep '^ /usr/include/' | sed 's: ::') # asm/types.h lies in the multi-arch dir, which is not searched when targeting bpf
+	[ "$ebpf_inc_dir" ] && EBPF_INC=-I$ebpf_inc_dir
 	# find a bpftool able to dump the running kernel BTF (the distro one may not support the running kernel, e.g. under WSL)
 	BPFTOOL=
 	for bt in bpftool /usr/sbin/bpftool /usr/lib/linux-tools/*/bpftool /usr/lib/linux-tools-*/bpftool ; do
@@ -583,7 +585,7 @@ gather_ebpf_info() {
 			fi
 		fi
 	done
-	[ "$BPFTOOL" ] || { echo cannot find bpftool >>$ERR_FILE ; return 1 ; }
+	[ "$BPFTOOL" ] || { echo cannot find bpftool >>$SUM_FILE ; return 1 ; }
 	cat <<-"EOF" >has_ebpf.bpf.c
 		#include "vmlinux.h"
 		#include <bpf/bpf_helpers.h>
@@ -609,17 +611,16 @@ gather_ebpf_info() {
 			return o==nullptr || rb==nullptr ;
 		}
 	EOF
-			$BPFTOOL btf dump file /sys/kernel/btf/vmlinux format c >vmlinux.h 2>/dev/null                                                                                      \
-		&&	$EBPF_CLANG -g -O3 -target bpf -fms-extensions -Wno-microsoft-anon-tag -DTARGET_ARCH_$(uname -m) -I. -I$EBPF_INC_DIR -c -o has_ebpf.bpf.o has_ebpf.bpf.c >/dev/null \
-		&&	cc -std=$CXX_STD -o /dev/null has_ebpf.cc -lbpf                                                                                                                     \
-	||	{ echo cannot compile trial ebpf >>$ERR_FILE ; return 1 ; }
-	case $LMAKE_FLAGS in
-		*E* ) ;;
-		*   ) echo "no support for ebpf was explicitly asked although it is available" >>$SUM_FILE ; return 1 ;;
-	esac
+			$BPFTOOL btf dump file /sys/kernel/btf/vmlinux format c >vmlinux.h 2>/dev/null                                                                                \
+		&&	$EBPF_CLANG -g -O3 -target bpf -fms-extensions -Wno-microsoft-anon-tag -DTARGET_ARCH_$(uname -m) -I. $EBPF_INC -c -o has_ebpf.bpf.o has_ebpf.bpf.c >/dev/null \
+		&&	cc -std=$CXX_STD -o /dev/null has_ebpf.cc -lbpf                                                                                                               \
+	||	{ echo cannot compile trial ebpf >>$SUM_FILE ; return 1 ; }
 }
-gather_ebpf_info && HAS_EBPF=1 || HAS_EBPF=0                                                     # dont use ok() as some variables are set in gather_ebpf_info and $() creates a sub-process
-[ "$HAS_EBPF" = 1 ] || echo "no ebpf autodep support (requires clang>=20, libbpf>=1.0, bpftool and kernel BTF)" >>$SUM_FILE
+HAS_EBPF=0
+case $LMAKE_FLAGS in
+	*E*) gather_ebpf_info && HAS_EBPF=1                                                       ;;   # dont use ok() as some variables are set in gather_ebpf_info and $() creates a sub-process
+	*  ) echo "no support for ebpf was explicitly asked although it is available" >>$SUM_FILE ;;
+esac
 
 #
 # SINGLE_THREADED (HAS_SINGLE_THREADED)
@@ -723,7 +724,7 @@ cat >$MK_FILE <<-EOF
 	#
 	BASH                      := /bin/bash
 	EBPF_CLANG                := $EBPF_CLANG
-	EBPF_INC_DIR              := $EBPF_INC_DIR
+	EBPF_INC                  := $EBPF_INC
 	BPFTOOL                   := $BPFTOOL
 	CXX                       := $CXX
 	CXX_FLAVOR                := $CXX_FLAVOR

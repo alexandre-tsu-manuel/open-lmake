@@ -25,16 +25,19 @@ ancillary = (
 	'gdb'
 ,)
 
-cmd = f'''
-		apt-get update --fix-missing                                                 \\
-	&&	DEBIAN_FRONTEND=noninteractive apt-get install -y software-properties-common \\
-	&&	apt-get install -y build-essential                                           \\
-	&&	apt-get install -y                                                           \\
-			{' '.join(compulsory)} \\
-			{' '.join(optional  )} \\
-			{' '.join(ancillary )} \\
-	&&	add-apt-repository ppa:ubuntu-toolchain-r/test    \\
+cmds = (
+	'''
+		apt-get update --fix-missing                  \\
+	&&	apt-get install -y software-properties-common \\
+	&&	apt-get install -y build-essential
+	'''
+,	f"apt-get install -y {' '.join(compulsory)}"
+,	f"apt-get install -y {' '.join(optional  )}"
+,	f"apt-get install -y {' '.join(ancillary )}"
+,	'''
+		add-apt-repository ppa:ubuntu-toolchain-r/test    \\
 	&&	apt-get update                                    \\
 	&&	apt-get install -y --no-install-recommends g++-11 \\
 	&&	apt-get clean
-'''
+	'''
+)

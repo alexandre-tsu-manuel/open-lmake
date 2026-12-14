@@ -18,7 +18,6 @@ if len(argv)!=2 : raise f'usage : {argv[0]} <descr.py>'
 descr = argv[1]
 
 extra_path = ''
-cmd_pfx    = 'export DEBIAN_FRONTEND=noninteractive'
 final      = f'''
 	useradd -m --uid {uid} --home-dir {home} {user}   \\
 &&	passwd -d {user}                                  \\
@@ -27,21 +26,36 @@ final      = f'''
 
 exec( open(descr).read() )
 
-def prepare( depth , cmd , pfx='' ) :
-	if True                       : cmd = textwrap.dedent(cmd)[1:]
-	if cmd[-1:]=='\n'             : cmd = cmd[:-1]
-	if pfx                        : cmd = f'{pfx} ; \\\n{cmd}'
-	if True                       : cmd = '\\\n'+cmd
-	if True                       : cmd = textwrap.indent(cmd,'\t'*depth)
-	if cmd.startswith('\t'*depth) : cmd = cmd[depth:]
+def prepare( depth , cmd ) :
+	if True            : cmd = textwrap.dedent(cmd)
+	if cmd[  :1]=='\n' : cmd = cmd[1:  ]
+	if cmd[-1: ]=='\n' : cmd = cmd[ :-1]
+	if True            : cmd = textwrap.indent(cmd,'\t'*depth)
+	if True            : cmd = '\\\n'+cmd
 	return cmd
 
 sys.stdout.write(textwrap.dedent(f'''
 	FROM {docker_from}
 
-	RUN {prepare( 2 , cmd   , cmd_pfx )}
-	RUN {prepare( 2 , final           )}
+	ENV DEBIAN_FRONTEND=noninteractive
 
+'''))
+
+prev_nl = True
+for cmd in (*cmds,final) :
+	if '\n' in cmd :
+		if not prev_nl : print()
+		sys.stdout.write(textwrap.dedent(f'''
+			RUN {prepare( 4 , cmd )}
+		''')[1:])
+		print()
+		prev_nl = True
+	else :
+		print(f'RUN {cmd}')
+		prev_nl = False
+
+if not prev_nl : print()
+sys.stdout.write(textwrap.dedent(f'''
 	USER {uid}:{uid}
 	ENV  USER={user}
 	ENV  HOME={home}
@@ -49,5 +63,5 @@ sys.stdout.write(textwrap.dedent(f'''
 ''')[1:])
 if extra_path :
 	sys.stdout.write(textwrap.dedent(f'''
-		ENV     PATH={extra_path}:$PATH
-	''')[1:])
+		ENV PATH={extra_path}:$PATH
+	'''))

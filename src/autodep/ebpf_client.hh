@@ -16,7 +16,6 @@
 
 #include <cstdint>
 
-#include <format>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -101,13 +100,13 @@ namespace EbpfDaemon {
 			if (sz<sizeof(EbpfEventHdr)) throw "event too short"s ;
 			//
 			EbpfEventHdr const& hdr = *static_cast<EbpfEventHdr const*>(data) ;
-			if (_done) throw "event received after done" ;
+			if (_done) throw "event received after done"s ;
 			switch (hdr.kind) {
 				case EBPF_JOB_START : _started = true ; break ;
 				case EBPF_JOB_END   :  _done   = true ; break ;
 				default             : ;
 			}
-			if (!_started) throw "event received before start" ;
+			if (!_started) throw "event received before start"s ;
 			switch (hdr.kind) {
 				case EBPF_JOB_START    :
 				case EBPF_PROC_START   :

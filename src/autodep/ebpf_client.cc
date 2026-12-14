@@ -12,7 +12,7 @@
 #include <sys/xattr.h>
 #include <unistd.h>
 
-#include <format>
+#include <charconv>
 
 #include "version.hh"
 
@@ -43,7 +43,8 @@ namespace EbpfDaemon {
 	} ;
 
 	::string get_file_name(::string const& sfx) {
-		::string res = ::format("{}/daemon-{}.{}",SockDir,Version::Ebpf,sfx) ; if (res.size()>=sizeof(sockaddr_un().sun_path)) throw "socket name too long"s ;
+		::string res ; res += SockDir ; res += "/daemon-" ; res += ::to_string(Version::Ebpf) ; res += sfx ;
+		if (res.size()>=sizeof(sockaddr_un().sun_path)) throw "socket name too long"s ;
 		return res ;
 	}
 

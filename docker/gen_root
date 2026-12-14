@@ -6,16 +6,18 @@
 
 set -o pipefail
 
-container=${1}_container
-cache_dir=../docker_roots
+root=$1
+name=$2
 
-crc=$(docker export $container | md5sum) ; crc=${crc%% *}
-root=$cache_dir/$crc
+container=${name}_container
 
-[ -d $root ] || {
-	mkdir -p $root
-	docker export $container | tar -xf - -C $root
-	chmod -R a+Xr $root
-}
+chmod -R +wX $root 2>/dev/null || :
+rm -rf       $root
+mkdir -p     $root
 
-echo $(realpath $root)
+docker rm            $container 2>/dev/null || :
+docker create --name $container $name
+docker export        $container | tar -xf - -C $root
+docker rm            $container
+
+chmod -R a+Xr $root

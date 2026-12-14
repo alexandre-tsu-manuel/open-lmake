@@ -1,0 +1,68 @@
+#!/bin/bash
+# This file is part of the open-lmake distribution (git@github.com:doliam-xtech/open-lmake.git)
+# Copyright (c) 2023-2026 Doliam
+# This program is free software: you can redistribute/modify under the terms of the GPL-v3 (https://www.gnu.org/licenses/gpl-3.0.html).
+# This program is distributed WITHOUT ANY WARRANTY, without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+root=$1
+name=$2
+img=$3
+eval $(getent passwd $(id -u) | awk -F: '{ printf("user=%s home=%s shell=%s\n",$1,$6,$7) ; }')
+
+patches=$img-patches
+pwd=$(pwd)
+ppwd=$(dirname $pwd)
+
+chmod -R +w $img-patches 2>/dev/null || : ; rm -rf $img-patches
+
+:                  ;  kernel_path=$(find $root/boot        -maxdepth 1 -name '*rescue*'        -o    -name 'vmlinuz-*'                                  -print | sort -V | tail -1)
+[ "$kernel_path" ] || kernel_path=$(find $root/lib/modules -maxdepth 2 -name '*rescue*' -prune -o    -name  vmlinuz                                     -print | sort -V | tail -1)
+:                  ;  initrd_path=$(find $root/boot        -maxdepth 1 -name '*rescue*'        -o \( -name 'initrd.img-*' -o -name 'initramfs-*.img' \) -print | sort -V | tail -1)
+
+[ "$kernel_path" ] || { echo cannot find kernel >&2 ; exit 1 ; }
+[ "$initrd_path" ] || { echo cannot find initrd >&2 ; exit 1 ; }
+
+ln -f -s $pwd/$kernel_path $img-vmlinuz
+ln -f -s $pwd/$initrd_path $img-initrd.img
+
+mkdir -p $patches/usr/sbin
+cat >$patches/usr/sbin/init.sh <<-EOF
+	#!/bin/sh
+	mkdir  -p /proc                 ;  mountpoint -q /proc               || mount -t proc     proc     /proc
+	mkdir  -p /sys                  ;  mountpoint -q /sys                || mount -t sysfs    sysfs    /sys
+	mkdir  -p /dev                  ;  mountpoint -q /dev                || mount -t devtmpfs devtmpfs /dev
+	mkdir  -p /dev/pts              ;  mountpoint -q /dev/pts            || mount -t devpts   devpts   /dev/pts
+	mkdir  -p /dev/shm              ;  mountpoint -q /dev/shm            || mount -t tmpfs    tmpfs    /dev/shm
+	mkdir  -p /run                  ;  mountpoint -q /run                || mount -t tmpfs    tmpfs    /run
+	[ -d      /sys/kernel/tracing ] && mountpoint -q /sys/kernel/tracing || mount -t tracefs  tracefs  /sys/kernel/tracing
+
+	hostname \$(cat /etc/hostname)
+
+	cd $home
+	export TERM=$TERM
+	ctl_tty=\$(awk '{print \$7}' /proc/self/stat)
+	if [ \$ctl_tty = 0 ] ; then exec setsid -c tini -- /sbin/runuser -u $user -- $shell -l # no controlling terminal, create one
+	else                        exec           tini -- /sbin/runuser -u $user -- $shell -l # controlling terminal already there, creating a session would lead to an error
+	fi
+EOF
+chmod +x $patches/usr/sbin/init.sh
+
+mkdir -p $patches/etc
+echo            $name-qemu  >$patches/etc/hostname
+echo "127.0.0.1 $name-qemu" >$patches/etc/hosts
+
+mkdir -p $patches$ppwd
+git clone . $patches$pwd
+git diff --cached --binary | git -C $patches$pwd apply --allow-empty --index
+git diff          --binary | git -C $patches$pwd apply --allow-empty
+
+mkdir -p $patches/$home
+(	cd $home
+	for f in .profile .bashrc .dircolors .vimrc .vim/after ; do
+		[ -e $f ] && { mkdir -p  $(dirname $pwd/$patches$home/$f) ; cp -a $f $pwd/$patches$home/$f ; }
+	done
+)
+
+rm -f $img-root.qcow2
+virt-make-fs --format=qcow2 --type=ext4 --size=+8G $root $img-root.qcow2
+tar c -C $patches . | virt-tar-in -a $img-root.qcow2 - /

@@ -39,12 +39,13 @@ debian = (
 ,	'sudo'
 )
 
-cmd = f'''
+cmds = (
+	'''
 		apt-get update --fix-missing       \\
-	&&	apt-get install -y build-essential \\
-	&&	apt-get install -y                 \\
-			{' '.join(compulsory)} \\
-			{' '.join(optional  )} \\
-			{' '.join(ancillary )} \\
-	&&	apt-get clean
-'''
+	&&	apt-get install -y build-essential
+	'''
+,	f"apt-get install -y {' '.join(compulsory)}"
+,	f"apt-get install -y {' '.join(optional  )}"
+,	f"apt-get install -y {' '.join(ancillary )}"
+,	'apt-get clean'
+)

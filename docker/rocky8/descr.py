@@ -21,15 +21,15 @@ optional = (
 #,	'slurm slurm-slurmd slurm-libpmi slurm-munge slurm-devel' # does not work
 )
 
-cmd = f'''
+cmds = (
+	'''
 		dnf update  -y                               \\
 	&&	dnf install -y epel-release                  \\
 	&&	dnf install -y 'dnf-command(config-manager)' \\
-	&&	dnf config-manager --set-enabled powertools  \\
-	&&	dnf install -y                               \\
-			{' '.join(compulsory)} \\
-			{' '.join(optional  )} \\
-	&&	dnf clean all
-'''
+	&&	dnf config-manager --set-enabled powertools
+	'''
+,	f"dnf install -y {' '.join(compulsory)}"
+,	'dnf clean all'
+)
 
 extra_path = '/opt/rh/gcc-toolset-11/root/usr/bin'

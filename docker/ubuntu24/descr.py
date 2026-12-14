@@ -8,32 +8,35 @@
 # sed s://archive.ubuntu.com/://fr.archive.ubuntu.com/: -i.bak /etc/apt/sources.list
 
 docker_from = 'ubuntu:24.04'
+#release     = '6.8.0-136-generic'
 
 compulsory = (
 	'git'
 ,	'groff'
 ,	'm4'
 ,	'python3-dev'
+,	'tini'
 ,	'wget'
 )
 
 optional = (
 	'gcc-multilib'
-,	'clang'
 ,	'g++-14'
-,	'libbpf-dev'
 ,	'libpcre2-dev'
 ,	'libslurm-dev'
 ,	'libzstd-dev'
-,	'linux-headers-$(uname -r)'
 ,	'llvm'
 ,	'python3-venv'
 )
 
-# not necessary for lmake
-ancillary = (
-	'gdb'
-,)
+qemu = (
+	'clang-20'            # necessary to compile ebpf
+,	'libbpf-dev'          # ebpf only works on qemu
+,	'linux-image-generic'
+,	'linux-tools-common'
+,	'linux-tools-generic'
+,	'sudo'
+)
 
 debian = (
 	'dh-make devscripts debhelper equivs apparmor dh-apparmor'
@@ -41,13 +44,21 @@ debian = (
 ,	'sudo'
 )
 
-cmd = f'''
+# not necessary for lmake
+ancillary = (
+	'gdb'
+,	'vim'
+,)
+
+cmds = (
+	'''
 		apt-get update --fix-missing       \\
-	&&	apt-get install -y build-essential \\
-	&&	apt-get install -y                 \\
-			{' '.join(compulsory)} \\
-			{' '.join(optional  )} \\
-			{' '.join(ancillary )} \\
-			{' '.join(debian    )} \\
-	&&	apt-get clean
-'''
+	&&	apt-get install -y build-essential
+	'''
+,	f"apt-get install -y {' '.join(compulsory)}"
+,	f"apt-get install -y {' '.join(optional  )}"
+,	f"apt-get install -y {' '.join(qemu      )}"
+,	f"apt-get install -y {' '.join(debian    )}"
+,	f"apt-get install -y {' '.join(ancillary )}"
+,	'apt-get clean'
+)

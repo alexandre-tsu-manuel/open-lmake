@@ -26,14 +26,15 @@ ancillary = (
 	'procps-ng'
 ,)
 
-cmd = f'''
+cmds = (
+	'''
 		dnf update  -y                               \\
 	&&	dnf install -y epel-release                  \\
 	&&	dnf install -y 'dnf-command(config-manager)' \\
-	&&	dnf config-manager --set-enabled crb         \\
-	&&	dnf install -y                               \\
-			{' '.join(compulsory)} \\
-			{' '.join(optional  )} \\
-			{' '.join(ancillary )} \\
-	&&	dnf clean all
-'''
+	&&	dnf config-manager --set-enabled crb
+	'''
+,	f"dnf install -y {' '.join(compulsory)}"
+,	f"dnf install -y {' '.join(optional  )}"
+,	f"dnf install -y {' '.join(ancillary )}"
+,	'dnf clean all'
+)

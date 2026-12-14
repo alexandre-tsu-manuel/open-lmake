@@ -44,6 +44,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include <array>
 #include <atomic>
 #include <charconv>
 #include <concepts>
@@ -83,6 +84,9 @@ static constexpr time_t   HelloTimeout = 10 ; // in seconds, a client must not b
 static struct ebpf* _g_skel         = nullptr ;
 static int          _g_ring_bufs_fd = -1      ;
 static int          _g_root_tabs_fd = -1      ;
+static bool         _g_for_test     = false   ;
+static bool         _g_for_lmake    = false   ;
+
 
 //
 // utils
@@ -121,10 +125,14 @@ template<::integral I,I DfltVal> consteval I _macro_val_str(const char* n_str) {
 static int _get_log_fd() {
 	static int s_log_fd = -1 ;
 	if (s_log_fd<0) {
-		s_log_fd = ::open( EbpfDaemon::get_file_name("log").c_str() , O_WRONLY|O_APPEND|O_CREAT , 0020/*mode*/ ) ;
-		if (s_log_fd<0) {
-			fprintf(stderr,"cannot open log file : %s\n",::strerror(errno)) ;
-			exit(2) ;
+		if (_g_for_test) {
+			s_log_fd = 2 ;
+		} else {
+			s_log_fd = ::open( EbpfDaemon::get_file_name("log").c_str() , O_WRONLY|O_APPEND|O_CREAT , 0020/*mode*/ ) ;
+			if (s_log_fd<0) {
+				fprintf(stderr,"cannot open log file : %s\n",::strerror(errno)) ;
+				exit(2) ;
+			}
 		}
 	}
 	return s_log_fd ;
@@ -147,7 +155,10 @@ void vlog( bool with_errno , bool with_nl , const char* fmt , va_list ap ) {
 }
 
 void reset_log() {
-	int rc = ::ftruncate( _get_log_fd() , 0/*length*/ ) ; (void)rc ;
+		int fd = _get_log_fd() ;
+		if (fd>2) {
+			int rc = ::ftruncate( fd , 0/*length*/ ) ; (void)rc ;
+		}
 }
 
 //                                                                                   with_errno with_nl
@@ -164,8 +175,8 @@ static void _raise_limits() {
 		return ;
 	}
 	if (old_rl.rlim_max<n_open_files) {
-		n_open_files = old_rl.rlim_max ;
 		log("reduced number of allowed open files from %u to %u",n_open_files,old_rl.rlim_max) ;
+		n_open_files = old_rl.rlim_max ;
 	}
 	if (old_rl.rlim_cur<n_open_files) {
 		struct rlimit new_rl = { .rlim_cur=n_open_files , .rlim_max=::max(old_rl.rlim_max,n_open_files) } ;
@@ -293,12 +304,12 @@ struct Job {
 			*this = ::move(s_hot_free_jobs.extract(s_hot_free_jobs.begin()).mapped()) ;
 			return ;
 		}
-		if (s_cold_free_ids.empty()) throw ::format("cannot allocate new idx") ;
+		if (s_cold_free_ids.empty()) throw "cannot allocate new idx"s ;
 		uint32_t job_id_32 = job_id = s_cold_free_ids.extract(s_cold_free_ids.begin()).value() ;
 		//
 		ring_buf_fd = ::bpf_map_create( BPF_MAP_TYPE_RINGBUF , nullptr/*map_name*/ , 0/*key_size*/ , 0/*value_size*/ , RingBufSz , nullptr/*opts*/ ) ;
-		if (ring_buf_fd<0                                                                    ) throw ::format("job {} : cannot create ring buffer"  ,job_id) ;
-		if (::bpf_map_update_elem( _g_ring_bufs_fd , &job_id_32 , &ring_buf_fd , BPF_ANY )!=0) throw ::format("job {} : cannot register ring buffer",job_id) ;
+		if (ring_buf_fd<0                                                                    ) throw "job "s+::to_string(job_id)+" : cannot create ring buffer"   ;
+		if (::bpf_map_update_elem( _g_ring_bufs_fd , &job_id_32 , &ring_buf_fd , BPF_ANY )!=0) throw "job "s+::to_string(job_id)+" : cannot register ring buffer" ;
 		//
 		LIBBPF_OPTS( bpf_map_create_opts , opts , .map_flags=bpf_map__map_flags(_g_skel->maps.root_tab) ) ;
 		root_tab_fd = ::bpf_map_create(
@@ -309,14 +320,14 @@ struct Job {
 		,	bpf_map__max_entries(_g_skel->maps.root_tab)
 		,	&opts
 		) ;
-		if (root_tab_fd<0                                                                    ) throw ::format("job {} : cannot create root table"  ,job_id) ;
-		if (::bpf_map_update_elem( _g_root_tabs_fd , &job_id_32 , &root_tab_fd , BPF_ANY )!=0) throw ::format("job {} : cannot register root table",job_id) ;
+		if (root_tab_fd<0                                                                    ) throw "job "s+::to_string(job_id)+" : cannot create root table"   ;
+		if (::bpf_map_update_elem( _g_root_tabs_fd , &job_id_32 , &root_tab_fd , BPF_ANY )!=0) throw "job "s+::to_string(job_id)+" : cannot register root table" ;
 	}
 	Job(Job&& j) { *this = ::move(j) ; }
 	~Job() {
 		// /!\ cannot throw in dxtor, so log errors and return
 		auto bad = [&](::string const& msg) {
-			log_errno(::format("job {} : {}",job_id,msg).c_str()) ;
+			log_errno(("job "s+::to_string(job_id)+" : "+msg).c_str()) ;
 		} ;
 		if (!job_id      )                           return ;
 		if (root_tab_fd<0) { bad("no root table" ) ; return ; }
@@ -396,6 +407,7 @@ static int _pr( enum libbpf_print_level lvl , const char* fmt , va_list ap ) {
 }
 static void _load_ebpf() {
 	int rc ;
+	log("loading ebpf filter") ;
 	/**/              ::libbpf_set_print(_pr                    ) ;
 	_g_skel         = ebpf::open        (                       ) ; if (!_g_skel         ) throw "cannot open autodep ebpf filter"s                 ;
 	/**/              _ebpf_init        (_g_skel                ) ;                                                                                   // init constant tables
@@ -404,10 +416,11 @@ static void _load_ebpf() {
 	_g_ring_bufs_fd = ::bpf_map__fd     (_g_skel->maps.ring_bufs) ; if (_g_ring_bufs_fd<0) throw "cannot open autodep ebpf filter ring buffer map"s ;
 	_g_root_tabs_fd = ::bpf_map__fd     (_g_skel->maps.root_tabs) ; if (_g_root_tabs_fd<0) throw "cannot open autodep ebpf filter root table map"s  ;
 	//
-	if (_g_skel->rodata->NJobs  > 1<<(sizeof(EbpfJobId )*8) ) throw "too many job ids"       ;
-	if (_g_skel->rodata->NRoots > 1<<(sizeof(EbpfRootId)*8) ) throw "too many roots per job" ;
+	if (_g_skel->rodata->NJobs  > 1<<(sizeof(EbpfJobId )*8) ) throw "too many job ids"s       ;
+	if (_g_skel->rodata->NRoots > 1<<(sizeof(EbpfRootId)*8) ) throw "too many roots per job"s ;
 	//
 	for( size_t i=1 ; i<_g_skel->rodata->NJobs ; i++ ) Job::s_cold_free_ids.insert(EbpfJobId(i)) ;                                                    // do not use 0 as it is reserved as sentinel
+	log("done") ;
 }
 
 static const char* _g_exe = nullptr ;
@@ -425,12 +438,10 @@ void self_test() ;
 int main( int argc , char* argv[] ) {
 	_g_exe = argv[0] ;
 	try {
-		bool     for_lmake  = false ;
-		bool     for_test   = false ;
 		if      (                        argc> 2       ) _usage() ;
 		else if (                        argc<=1       ) {}
-		else if ( ::string arg=argv[1] ; arg =="lmake" ) for_lmake = true ;
-		else if (                        arg =="test"  ) for_test  = true ;
+		else if ( ::string arg=argv[1] ; arg =="lmake" ) _g_for_lmake = true ;
+		else if (                        arg =="test"  ) _g_for_test  = true ;
 		else                                             _usage() ;
 		//
 		::filesystem::create_directories(SockDir) ;
@@ -445,7 +456,7 @@ int main( int argc , char* argv[] ) {
 		_load_ebpf() ;
 		//
 		self_test() ;
-		if (for_test) return 0 ;
+		if (_g_for_test) return 0 ;
 		//
 		::string           master_sock   = get_sock_name()     ;
 		const char*        master_sock_c = master_sock.c_str() ;
@@ -457,9 +468,9 @@ int main( int argc , char* argv[] ) {
 		if (::bind  ( master_fd , (struct sockaddr*)&addr,sizeof(addr) )!=0) { log_errno("cannot bind %s"     ,master_sock_c) ; return 1 ; }
 		/**/::chmod ( master_sock_c , 0666                             )     ;                                                               // best effort, allow unprivileged jobs
 		if (::listen( master_fd , 64                                   )!=0) { log_errno("cannot listen on %s",master_sock_c) ; return 1 ; }
-		log("ready, listening on %s",master_sock_c) ;
+		log("listening on %s",master_sock_c) ;
 		start.started() ;
-		if (for_lmake) {
+		if (_g_for_lmake) {
 			::printf("1\n")  ;                                                                                                               // report we are up and running
 			::fclose(stdout) ;                                                                                                               // .
 		}
@@ -467,7 +478,7 @@ int main( int argc , char* argv[] ) {
 		int                      ep_fd            = ::epoll_create1(EPOLL_CLOEXEC) ; if (ep_fd<0) throw "cannot create epoll fd"s ;
 		uint64_t                 now_ms           = 0                              ;
 		uint64_t                 last_event_ms    = 0                              ;
-		bool                     wait_first_event = for_lmake                      ;
+		bool                     wait_first_event = _g_for_lmake                   ;
 		::vector<::epoll_event>  events           ;
 		::unordered_map<int,Job> jobs             ;
 		//
@@ -483,7 +494,7 @@ int main( int argc , char* argv[] ) {
 				last_event_ms    = now_ms ;
 				wait_first_event = false  ;
 			} else {                                                                                                                         // timeout has expired
-				if ( !wait_first_event && for_lmake && now_ms-last_event_ms>LmakeTimeoutMs ) break ;
+				if ( !wait_first_event && _g_for_lmake && now_ms-last_event_ms>LmakeTimeoutMs ) break ;
 			}
 			Job::s_refresh(now_ms) ;
 			//
@@ -509,8 +520,9 @@ int main( int argc , char* argv[] ) {
 			events.resize(events_sz) ;
 		}
 	}
-	catch (::string    const& e) { log("daemon : %s",e.c_str()) ; return 1 ; }
-	catch (::exception const& e) { log("daemon : %s",e.what() ) ; return 1 ; }
+	catch (::string    const& e) { log("daemon error : %s",e.c_str()) ; return 1 ; }
+	catch (::exception const& e) { log("daemon error : %s",e.what() ) ; return 1 ; }
+	log("done") ;
 	return 0 ;
 }
 
@@ -710,6 +722,7 @@ Consumer tracee(::string dir_name={}) {
 
 void self_test() {
 	::string msg ;
+	log("running self-test") ;
 	try {
 		::string          dir_name    = get_file_name("test_dir")  ;
 		Job               job         ;
@@ -737,15 +750,15 @@ void self_test() {
 			::waitpid( child , nullptr/*wstatus*/ , 0/*options*/ ) ;
 		}
 		Consumer expected = tracee() ;
-		if (ring_buf.consumer.n_panic   !=expected.n_panic   ) throw ::format( "bad panic  event count : expected {}, received {}"   , expected.n_panic   ,ring_buf.consumer.n_panic   ) ;
-		if (ring_buf.consumer.n_solved  !=expected.n_solved  ) throw ::format( "bad solved event count : expected {}, received {}"   , expected.n_solved  ,ring_buf.consumer.n_solved  ) ;
-		if (ring_buf.consumer.n_unsolved!=expected.n_unsolved) throw ::format( "bad unsolved event count : expected {}, received {}" , expected.n_unsolved,ring_buf.consumer.n_unsolved) ;
-		//
+		if (ring_buf.consumer.n_panic   !=expected.n_panic   ) throw "bad panic event count : expected "s   +::to_string(expected.n_panic   )+", received "s+::to_string(ring_buf.consumer.n_panic   ) ;
+		if (ring_buf.consumer.n_solved  !=expected.n_solved  ) throw "bad solved event count : expected "s  +::to_string(expected.n_solved  )+", received "s+::to_string(ring_buf.consumer.n_solved  ) ;
+		if (ring_buf.consumer.n_unsolved!=expected.n_unsolved) throw "bad unsolved event count : expected "s+::to_string(expected.n_unsolved)+", received "s+::to_string(ring_buf.consumer.n_unsolved) ;
 	}
 	catch (::string    const& e) { msg = e        ; }
 	catch (::exception const& e) { msg = e.what() ; }
 	if (!msg.empty()) {
-		fprintf( stderr , "self-test broken : %s\n" , msg.c_str() ) ;
+		log( "self-test broken : %s" , msg.c_str() ) ;
 		exit(2) ;
 	}
+	log("done") ;
 }

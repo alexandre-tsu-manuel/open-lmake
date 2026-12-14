@@ -93,8 +93,8 @@ gcov/
 # docker & qemu
 /docker/*/docker_stamp
 /docker/*/dockerfile
-/docker/*/root
-/docker/*/gen_qemu_img
+/docker/*/root/*
+/docker/*/root_stamp
 /docker/*/qemu_img*
 /docker/*/launch_qemu
 

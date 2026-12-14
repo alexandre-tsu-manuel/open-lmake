@@ -32,25 +32,22 @@ REPO_ROOT := $(abspath .)
 FORCE      : ;
 
 sys_config.env : FORCE
-	@if [ ! -f $@ ] ; then                                           \
-		echo new $@ ;                                                \
-		{	echo PATH=\'$$(   echo "$$PATH"   |sed "s:':'\\'':")\' ; \
-			echo CXX=\'$$(    echo "$$CXX"    |sed "s:':'\\'':")\' ; \
-			echo GCOV=\'$$(   echo "$$GCOV"   |sed "s:':'\\'':")\' ; \
-			echo PYTHON2=\'$$(echo "$$PYTHON2"|sed "s:':'\\'':")\' ; \
-			echo PYTHON=\'$$( echo "$$PYTHON" |sed "s:':'\\'':")\' ; \
-			echo LMAKE_FLAGS=$$LMAKE_FLAGS                         ; \
-		} >$@ ;                                                      \
+	@if [ ! -f $@ ] ; then                                                        \
+		echo new $@ ;                                                             \
+		{	echo export CXX=\'$$(       echo "$$CXX"       |sed "s:':'\\'':")\' ; \
+			echo export EBPF_CLANG=\'$$(echo "$$EBPF_CLANG"|sed "s:':'\\'':")\' ; \
+			echo export GCOV=\'$$(      echo "$$GCOV"      |sed "s:':'\\'':")\' ; \
+			echo export LMAKE_FLAGS=$$LMAKE_FLAGS                               ; \
+			echo export PATH=\'$$(      echo "$$PATH"      |sed "s:':'\\'':")\' ; \
+			echo export PYTHON=\'$$(    echo "$$PYTHON"    |sed "s:':'\\'':")\' ; \
+			echo export PYTHON2=\'$$(   echo "$$PYTHON2"   |sed "s:':'\\'':")\' ; \
+		} >$@ ;                                                                   \
 	fi
 
+# reread sys_config.env in case it has been modified while reading an old sys_config.mk
 sys_config.log : _bin/sys_config sys_config.env
 	@echo sys_config
-	@# reread sys_config.env in case it has been modified while reading an old sys_config.mk
-	@set -a                                   ; \
-	PATH=$$(env -i bash -c 'echo $$PATH')     ; \
-	unset CXX GCOV PYTHON2 PYTHON LMAKE_FLAGS ; \
-	. ./sys_config.env                        ; \
-	./$< $(@:%.log=%.trial) $(@:%.log=%.mk) $(@:%.log=%.h) $(@:%.log=%.py) $(@:%.log=%.sum) $(@:%.log=%.err) 2>$@ ||:
+	@. ./sys_config.env ; ./$< $(@:%.log=%.trial) $(@:%.log=%.mk) $(@:%.log=%.h) $(@:%.log=%.py) $(@:%.log=%.sum) $(@:%.log=%.err) 2>$@ ||:
 sys_config.mk  : sys_config.log ;+@[ -f $@ ] || { echo "cannot find $@" ; exit 1 ; }
 sys_config.h   : sys_config.log ;+@[ -f $@ ] || { echo "cannot find $@" ; exit 1 ; }
 sys_config.py  : sys_config.log ;+@[ -f $@ ] || { echo "cannot find $@" ; exit 1 ; }
@@ -514,10 +511,10 @@ src/autodep/vmlinux.h :
 	@$(BPFTOOL) btf dump file /sys/kernel/btf/vmlinux format c >$@
 src/autodep/ebpf.bpf.o : src/autodep/ebpf.bpf.c src/autodep/ebpf_event.h src/autodep/vmlinux.h
 	@echo $(EBPF_CLANG) -target bpf to $@
-	@$(EBPF_CLANG) -g -O3 -Werror -fms-extensions -Wno-microsoft-anon-tag -target bpf -DTARGET_ARCH_$$(uname -m) -iquote . -iquote src/autodep -I $(EBPF_INC_DIR) -c -o $@ $<
+	@$(EBPF_CLANG) -g -O3 -Werror -fms-extensions -Wno-microsoft-anon-tag -target bpf -DTARGET_ARCH_$$(uname -m) -iquote . -iquote src/autodep $(EBPF_INC) -c -o $@ $<
 src/autodep/ebpf.bpf.i : src/autodep/ebpf.bpf.c src/autodep/ebpf_event.h src/autodep/vmlinux.h
 	@echo $(EBPF_CLANG) -target bpf to $@
-	@$(EBPF_CLANG) -Werror -DTARGET_ARCH_$$(uname -m) -iquote . -iquote src/autodep -I $(EBPF_INC_DIR) -E -o $@ $<
+	@$(EBPF_CLANG) -Werror -DTARGET_ARCH_$$(uname -m) -iquote . -iquote src/autodep $(EBPF_INC) -E -o $@ $<
 src/autodep/ebpf.skel.h : src/autodep/ebpf.bpf.o
 	@echo generate skeleton to $@
 	@$(BPFTOOL) gen skeleton $< name ebpf >$@
@@ -957,11 +954,11 @@ lmake_env/tok : $(LMAKE_ALL_FILES) lmake_env/stamp lmake_env/Lmakefile.py
 # dockers & qemu
 #
 
-DOCKER : $(DOCKER_FILES:%/descr.py=%/root)
+DOCKER : $(DOCKER_FILES:%/descr.py=%/root_stamp)
 
-%/dockerfile : %/descr.py docker/dockerfile.py
+%/dockerfile : %/descr.py docker/gen_dockerfile.py
 	@echo generate docker file to $@
-	@PYTHONPATH= $(PYTHON) docker/dockerfile.py $< >$@
+	@PYTHONPATH= $(PYTHON) docker/gen_dockerfile.py $< >$@
 
 %/docker_stamp : %/dockerfile
 	@echo build docker $(*F)
@@ -973,27 +970,22 @@ DOCKER : $(DOCKER_FILES:%/descr.py=%/root)
 	'
 	@>$@
 
-%/root : %/docker_stamp docker/gen_root
-	@echo generate docker root fs $@
-	@rm -f $@
-	@r=$$($(SUDO) -p "generate docker root fs $@" docker/gen_root $(*F)) ; [ "$$r" ] && echo "$$r" >$@
+%/root_stamp : %/docker_stamp docker/gen_root
+	@echo generate docker root fs $(@:%_stamp=%)
+	@$(SUDO) -p "generate docker root fs $(@:%_stamp=%)" docker/gen_root $(@:%_stamp=%) $(*F)
+	@>$@
 
-%/gen_qemu_img : %/descr.py %/root docker/gen_qemu_img.py
-	@echo generate gen qemu image script to $@
-	@PYTHONPATH= $(PYTHON) docker/gen_qemu_img.py $*/descr.py $*/root $*/qemu_img $(*F) >$@
-	@chmod +x $@
-
-%/qemu_img : %/gen_qemu_img
+%/qemu_img : %/root_stamp docker/gen_qemu_img
 	@echo generate qemu image to $@-\*
-	@./$<
+	@docker/gen_qemu_img $(<:%_stamp=%) $(*F) $@
 	@>$@
 %/qemu_img-initrd.img : %/qemu_img ;+
 %/qemu_img-root.qcow2 : %/qemu_img ;+
 %/qemu_img-vmlinuz    : %/qemu_img ;+
 
-%/launch_qemu : %/descr.py %/qemu_img docker/launch_qemu.py
+%/launch_qemu : %/qemu_img docker/launch_qemu
 	@echo generate launch qemu script to $@
-	@PYTHONPATH= $(PYTHON) docker/launch_qemu.py $*/descr.py $*/qemu_img $(*F) >$@
+	@( echo '#!/bin/bash -e' ; echo $$(pwd)/docker/launch_qemu $$(pwd)/$< $(*F) )>$@
 	@chmod +x $@
 
 #
