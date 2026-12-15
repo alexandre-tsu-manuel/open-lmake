@@ -43,7 +43,7 @@ namespace EbpfDaemon {
 	} ;
 
 	::string get_file_name(::string const& sfx) {
-		::string res ; res += SockDir ; res += "/daemon-" ; res += ::to_string(Version::Ebpf) ; res += sfx ;
+		::string res ; res += SockDir ; res += "/daemon-" ; res += ::to_string(Version::Ebpf) ; res += '.' ; res += sfx ;
 		if (res.size()>=sizeof(sockaddr_un().sun_path)) throw "socket name too long"s ;
 		return res ;
 	}

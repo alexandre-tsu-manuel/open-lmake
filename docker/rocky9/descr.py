@@ -9,11 +9,8 @@ compulsory = (
 	'gcc gcc-c++ libstdc++-static'
 ,	'git'
 ,	'groff'
-,	'kmod'
 ,	'm4'
-,	'passwd'
 ,	'python3 python3-devel'
-,	'tini'
 ,	'wget'
 )
 
@@ -28,7 +25,15 @@ qemu = (
 	'bpftool libbpf-devel' # ebpf only works on qemu
 ,	'clang'                # necessary to compile ebpf
 ,	'kernel kernel-devel'
+,	'kmod'
+,	'passwd'
 ,	'sudo'
+,	'tini'
+)
+
+ancillary = (
+	'strace'
+,	'vim'
 )
 
 cmds = (
@@ -40,6 +45,7 @@ cmds = (
 ,	f"dnf install -y {' '.join(compulsory)}"
 ,	f"dnf install -y {' '.join(optional  )}"
 ,	f"dnf install -y {' '.join(qemu      )}"
+,	f"dnf install -y {' '.join(ancillary )}"
 ,	'dnf clean all'
 	# regenerate initramfs as docker image does not contain the adequate drivers to boot qemu
 ,	'''

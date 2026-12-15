@@ -61,7 +61,6 @@ sys.stdout.write(textwrap.dedent(f'''
 	ENV  HOME={home}
 	CMD  bash
 ''')[1:])
-if extra_path :
-	sys.stdout.write(textwrap.dedent(f'''
-		ENV PATH={extra_path}:$PATH
-	'''))
+print()
+if extra_path : print(f"ENV PATH={extra_path+':'}$PATH:/usr/sbin")
+else          : print(f"ENV PATH={''            }$PATH:/usr/sbin")

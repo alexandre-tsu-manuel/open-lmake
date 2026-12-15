@@ -11,7 +11,6 @@ compulsory = (
 ,	'groff'
 ,	'm4'
 ,	'python3 python3-devel'
-,	'tini'
 ,	'wget'
 )
 
@@ -24,7 +23,8 @@ optional = (
 
 qemu = (
 	'kernel'
-,)
+,	'tini'
+)
 
 # not necessary for lmake
 ancillary = (

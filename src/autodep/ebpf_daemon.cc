@@ -70,6 +70,8 @@
 #include "ebpf_event.h"
 #include "src/autodep/ebpf.skel.h" // must follow ebpf_event.h, auto-generated, so must be located explicitly
 
+#define EBPF_DBG 0
+
 static constexpr uint64_t LmakeTimeoutMs = 300'000 ; // if auto-launched by open-lmake, exit after timeout idle time
 static constexpr uint32_t RingBufSz      = 4u<<20  ; // comfortable : events are small as paths are relative to roots and uninteresting accesses are filtered out in the kernel ...
 /**/                                                 // ... /!\ this memory is allocated in the kernel for each running job
@@ -86,7 +88,6 @@ static int          _g_ring_bufs_fd = -1      ;
 static int          _g_root_tabs_fd = -1      ;
 static bool         _g_for_test     = false   ;
 static bool         _g_for_lmake    = false   ;
-
 
 //
 // utils
@@ -130,8 +131,8 @@ static int _get_log_fd() {
 		} else {
 			s_log_fd = ::open( EbpfDaemon::get_file_name("log").c_str() , O_WRONLY|O_APPEND|O_CREAT , 0020/*mode*/ ) ;
 			if (s_log_fd<0) {
-				fprintf(stderr,"cannot open log file : %s\n",::strerror(errno)) ;
-				exit(2) ;
+				::fprintf(stderr,"cannot open log file : %s\n",::strerror(errno)) ;
+				::exit(2) ;
 			}
 		}
 	}
@@ -402,24 +403,54 @@ private :
 uint64_t             Job::s_last_empty_hots_ms = 0 ;
 
 static int _pr( enum libbpf_print_level lvl , const char* fmt , va_list ap ) {
-	if (lvl>LIBBPF_WARN)                                                       return 0 ;                                                             // higher lvl means less critical
-	else                 { vlog(false/*with_errno*/,false/*with_nl*/,fmt,ap) ; return 1 ; }
+	#if EBPF_DBG
+		if (lvl>LIBBPF_DEBUG) return 0/*-errno*/ ;                                                 // higher lvl means less critical
+	#else
+		if (lvl>LIBBPF_WARN ) return 0/*-errno*/ ;                                                 // .
+	#endif
+	vlog(false/*with_errno*/,false/*with_nl*/,fmt,ap) ;
+	return 0/*-errno*/ ;
 }
 static void _load_ebpf() {
-	int rc ;
 	log("loading ebpf filter") ;
-	/**/              ::libbpf_set_print(_pr                    ) ;
-	_g_skel         = ebpf::open        (                       ) ; if (!_g_skel         ) throw "cannot open autodep ebpf filter"s                 ;
-	/**/              _ebpf_init        (_g_skel                ) ;                                                                                   // init constant tables
-	rc              = ebpf::load        (_g_skel                ) ; if (rc!=0            ) throw "cannot load autodep ebpf filter"s                 ;
-	rc              = ebpf::attach      (_g_skel                ) ; if (rc!=0            ) throw "cannot attach autodep ebpf filter"s               ;
-	_g_ring_bufs_fd = ::bpf_map__fd     (_g_skel->maps.ring_bufs) ; if (_g_ring_bufs_fd<0) throw "cannot open autodep ebpf filter ring buffer map"s ;
-	_g_root_tabs_fd = ::bpf_map__fd     (_g_skel->maps.root_tabs) ; if (_g_root_tabs_fd<0) throw "cannot open autodep ebpf filter root table map"s  ;
+	::libbpf_set_print(_pr) ;
+	struct ::bpf_object_open_opts* opts = nullptr ;
+	#if EBPF_DBG
+		::string                      log_buf  ( 128<<20/*size*/ , 0/*val*/ ) ;
+		struct ::bpf_object_open_opts opts_val = {}                           ; opts_val.sz = sizeof(opts_val) ;
+		opts_val.kernel_log_level = 2              ;
+		opts_val.kernel_log_buf   = log_buf.data() ;
+		opts_val.kernel_log_size  = log_buf.size() ;
+		opts                      = &opts_val      ;
+	#endif
+	//
+	_g_skel = ebpf::open(opts) ; if (!_g_skel) throw "cannot open autodep ebpf filter"s ;
+	//
+	_ebpf_init(_g_skel) ;                                                                          // init constant tables
+	//
+	int rc = ebpf::load(_g_skel) ;
+	if (rc!=0) {
+		#if EBPF_DBG
+			::fprintf(stderr,"debug info :\n%s\n",opts->kernel_log_buf) ;
+		#endif
+		throw "cannot load autodep ebpf filter : "s+strerror(-rc) ;
+	}
+	//
+	rc = ebpf::attach(_g_skel) ;
+	if (rc!=0) {
+		#if EBPF_DBG
+			::fprintf(stderr,"debug info :\n%s\n",opts->kernel_log_buf) ;
+		#endif
+		throw "cannot attach autodep ebpf filter : "s+strerror(-rc) ;
+	}
+	//
+	_g_ring_bufs_fd = ::bpf_map__fd     (_g_skel->maps.ring_bufs) ; if (_g_ring_bufs_fd<0) throw "cannot open autodep ebpf filter ring buffer map"s                ;
+	_g_root_tabs_fd = ::bpf_map__fd     (_g_skel->maps.root_tabs) ; if (_g_root_tabs_fd<0) throw "cannot open autodep ebpf filter root table map"s                 ;
 	//
 	if (_g_skel->rodata->NJobs  > 1<<(sizeof(EbpfJobId )*8) ) throw "too many job ids"s       ;
 	if (_g_skel->rodata->NRoots > 1<<(sizeof(EbpfRootId)*8) ) throw "too many roots per job"s ;
 	//
-	for( size_t i=1 ; i<_g_skel->rodata->NJobs ; i++ ) Job::s_cold_free_ids.insert(EbpfJobId(i)) ;                                                    // do not use 0 as it is reserved as sentinel
+	for( size_t i=1 ; i<_g_skel->rodata->NJobs ; i++ ) Job::s_cold_free_ids.insert(EbpfJobId(i)) ; // do not use 0 as it is reserved as sentinel
 	log("done") ;
 }
 
@@ -556,21 +587,23 @@ struct IoUring {
 	}
 	// cxtors & co
 	IoUring(bool activate) {
-		if (!activate) return ;
+		// always check for io_uring availability, so event count is correct
+		::io_uring_params params = {} ; params.flags |= IORING_SETUP_SQPOLL ; params.sq_thread_idle = 0 ;
 		//
-		::io_uring_params params = {} ;
-		//
-		params.flags          |= IORING_SETUP_SQPOLL                                                ;
-		params.sq_thread_idle  = 0                                                                  ;
-		ring_fd                = ::syscall( SYS_io_uring_setup , QueueSz , &params )                ; if (ring_fd<0         ) throw "cannot setup io_uring"s       ;
-		sq_ring_sz             = params.sq_off.array + params.sq_entries*sizeof(uint32_t)           ;
-		sqe_sz                 =                      params.sq_entries*sizeof(::io_uring_sqe)      ;
-		sq_ptr                 = s_map<char          >( sq_ring_sz , ring_fd , IORING_OFF_SQ_RING ) ; if (sq_ptr==MAP_FAILED) throw "cannot map io_uring"s         ;
-		sqes                   = s_map<::io_uring_sqe>( sqe_sz     , ring_fd , IORING_OFF_SQES    ) ; if (sqes  ==MAP_FAILED) throw "cannot map io_uring entries"s ;
-		sq_tail                =  reinterpret_cast<uint    *>( sq_ptr + params.sq_off.tail      )   ;
-		sq_array               =  reinterpret_cast<uint    *>( sq_ptr + params.sq_off.array     )   ;
-		sq_flags               =  reinterpret_cast<uint32_t*>( sq_ptr + params.sq_off.flags     )   ;
-		ring_mask              = *reinterpret_cast<uint    *>( sq_ptr + params.sq_off.ring_mask )   ;
+		ring_fd = ::syscall( SYS_io_uring_setup , QueueSz , &params ) ; if (ring_fd<0) throw "cannot setup io_uring : "s+::strerror(errno) ;
+		if (!activate) {
+			::close(ring_fd) ;
+			ring_fd = -1 ;
+			return ;
+		}
+		sq_ring_sz = params.sq_off.array + params.sq_entries*sizeof(uint32_t)           ;
+		sqe_sz     = params.sq_entries*sizeof(::io_uring_sqe)                           ;
+		sq_ptr     = s_map<char          >( sq_ring_sz , ring_fd , IORING_OFF_SQ_RING ) ; if (sq_ptr==MAP_FAILED) throw "cannot map io_uring"s         ;
+		sqes       = s_map<::io_uring_sqe>( sqe_sz     , ring_fd , IORING_OFF_SQES    ) ; if (sqes  ==MAP_FAILED) throw "cannot map io_uring entries"s ;
+		sq_tail    =  reinterpret_cast<uint    *>( sq_ptr + params.sq_off.tail      )   ;
+		sq_array   =  reinterpret_cast<uint    *>( sq_ptr + params.sq_off.array     )   ;
+		sq_flags   =  reinterpret_cast<uint32_t*>( sq_ptr + params.sq_off.flags     )   ;
+		ring_mask  = *reinterpret_cast<uint    *>( sq_ptr + params.sq_off.ring_mask )   ;
 	}
 	~IoUring() {
 		if (ring_fd>=0) {
@@ -623,26 +656,28 @@ Consumer tracee(::string dir_name={}) {
 	if (work) RingBufBase::s_start_job() ;
 	//
 	int                dfd      ;
-	::string           abs_f    = dir_name+"/f" ;
-	const char*        abs_f_c  = abs_f.c_str() ;
-	char*              sentinel = nullptr       ;
-	::string           abs_g    = dir_name+"/g" ;
-	const char*        abs_g_c  = abs_g.c_str() ;
-	::string           abs_d    = dir_name+"/d" ;
-	const char*        abs_d_c  = abs_d.c_str() ;
-	struct file_handle fh       {}              ;
+	::string           abs_f    = dir_name+"/f"      ;
+	const char*        abs_f_c  = abs_f.c_str()      ;
+	char               arg0[2]  = "f"                ;
+	char*              args[2]  = { arg0 , nullptr } ;
+	char*              env [1]  = {        nullptr } ;
+	::string           abs_g    = dir_name+"/g"      ;
+	const char*        abs_g_c  = abs_g.c_str()      ;
+	::string           abs_d    = dir_name+"/d"      ;
+	const char*        abs_d_c  = abs_d.c_str()      ;
+	struct file_handle fh       {}                   ;
 	int                mid      ;
-	struct open_how    how      {}              ; how.flags = O_RDONLY ;
-	::string           abs_l    = dir_name+"/l" ;
-	const char*        abs_l_c  = abs_l.c_str() ;
+	struct open_how    how      {}                   ; how.flags = O_RDONLY ;
+	::string           abs_l    = dir_name+"/l"      ;
+	const char*        abs_l_c  = abs_l.c_str()      ;
 	char               buf[100] ;
 	struct stat        st       ;
 	struct statx       stx      ;
 	struct statfs      stfs     ;
-	struct utimbuf     utb      {}              ;
-	struct timeval     tv[2]    {}              ;
-	struct timespec    ts[2]    {}              ;
-	char               v[]      = "value"       ;
+	struct utimbuf     utb      {}                   ;
+	struct timeval     tv[2]    {}                   ;
+	struct timespec    ts[2]    {}                   ;
+	char               v[]      = "value"            ;
 	//
 	// This sequence leaks some fd's but we do not care as we are in an isolated process that will die shortly
 	//
@@ -653,10 +688,10 @@ Consumer tracee(::string dir_name={}) {
 	if (work) ::syscall( SYS_faccessat         ,       dfd,"f" , X_OK         , 0                           ) ; else res.n_solved   += 1 ;
 	if (work) ::syscall( SYS_faccessat2        ,       dfd,"f" , X_OK         , 0                           ) ; else res.n_solved   += 1 ;
 	if (work) ::syscall( SYS_chdir             ,       "."                                                  ) ; else res.n_solved   += 0 ;
-	if (work) ::syscall( SYS_chmod             ,       abs_f_c , 0777                                       ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_fchmodat          ,       dfd,"f" , 0777         , 0                           ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_execve            ,       abs_f_c , &sentinel    , &sentinel                   ) ; else res.n_unsolved += 1 ;
-	if (work) ::syscall( SYS_execveat          ,       dfd,"f" , &sentinel    , &sentinel   , 0             ) ; else res.n_unsolved += 1 ;
+	if (work) ::syscall( SYS_chmod             ,       abs_f_c , 0660                                       ) ; else res.n_solved   += 1 ;
+	if (work) ::syscall( SYS_fchmodat          ,       dfd,"f" , 0666         , 0                           ) ; else res.n_solved   += 1 ;
+	if (work) ::syscall( SYS_execve            ,       abs_f_c , args         , env                         ) ; else res.n_unsolved += 1 ;
+	if (work) ::syscall( SYS_execveat          ,       dfd,"f" , args         , env         , 0             ) ; else res.n_unsolved += 1 ;
 	if (work) ::syscall( SYS_link              ,       abs_f_c , abs_g_c                                    ) ; else res.n_solved   += 2 ;
 	if (work) ::syscall( SYS_unlink            ,       abs_g_c                                              ) ; else res.n_solved   += 1 ;
 	if (work) ::syscall( SYS_linkat            ,       dfd,"f" , dfd,"g"      , 0                           ) ; else res.n_solved   += 2 ;
@@ -700,21 +735,23 @@ Consumer tracee(::string dir_name={}) {
 	if (work) ::syscall( SYS_lremovexattr      ,       abs_l_c , "user.name"                                ) ; else res.n_solved   += 1 ;
 	if (work) ::syscall( SYS_unlink            ,       abs_l_c                                              ) ; else res.n_solved   += 1 ;
 	//
-	IoUring uring { work } ;
-	//
-	if (work) uring.submit( IORING_OP_OPENAT    , dfd,"g"  , 0           , 0                             , O_RDONLY ) ; else res.n_solved += 1 ;
-	if (work) uring.submit( IORING_OP_OPENAT2   , dfd,"g"  , sizeof(how) , reinterpret_cast<char*>(&how)            ) ; else res.n_solved += 1 ;
-	if (work) uring.submit( IORING_OP_MKDIRAT   , dfd,"d"  , 0777                                                   ) ; else res.n_solved += 1 ;
-	if (work) uring.submit( IORING_OP_STATX     , dfd,"g"  , STATX_SIZE  , reinterpret_cast<char*>(&stx)            ) ; else res.n_solved += 1 ;
-	if (work) uring.submit( IORING_OP_SYMLINKAT , dfd,"g"  , -1          , "l"                                      ) ; else res.n_solved += 1 ;
-	if (work) uring.submit( IORING_OP_LINKAT    , dfd,"g"  , dfd         , "g2"                                     ) ; else res.n_solved += 2 ;
-	if (work) uring.submit( IORING_OP_RENAMEAT  , dfd,"g2" , dfd         , "g3"                                     ) ; else res.n_solved += 2 ;
-	if (work) uring.submit( IORING_OP_UNLINKAT  , dfd,"g3"                                                          ) ; else res.n_solved += 1 ;
-	// XXX : fix xattr in io_uring
-	//if (work) uring.submit( IORING_OP_SETXATTR , AT_FDCWD,"user.name" , sizeof(v) , v , 0  , abs_g_c ) ; else res.n_solved += 1 ;
-	//if (work) uring.submit( IORING_OP_GETXATTR , AT_FDCWD,"user.name" , sizeof(v) , v , -1 , abs_g_c ) ; else res.n_solved += 1 ;
-	//
-	if (work) uring.flush() ;
+	try {
+		IoUring uring { work } ;
+		//
+		if (work) uring.submit( IORING_OP_OPENAT    , dfd,"g"  , 0           , 0                             , O_RDONLY ) ; else res.n_solved += 1 ;
+		if (work) uring.submit( IORING_OP_OPENAT2   , dfd,"g"  , sizeof(how) , reinterpret_cast<char*>(&how)            ) ; else res.n_solved += 1 ;
+		if (work) uring.submit( IORING_OP_MKDIRAT   , dfd,"d"  , 0777                                                   ) ; else res.n_solved += 1 ;
+		if (work) uring.submit( IORING_OP_STATX     , dfd,"g"  , STATX_SIZE  , reinterpret_cast<char*>(&stx)            ) ; else res.n_solved += 1 ;
+		if (work) uring.submit( IORING_OP_SYMLINKAT , dfd,"g"  , -1          , "l"                                      ) ; else res.n_solved += 1 ;
+		if (work) uring.submit( IORING_OP_LINKAT    , dfd,"g"  , dfd         , "g2"                                     ) ; else res.n_solved += 2 ;
+		if (work) uring.submit( IORING_OP_RENAMEAT  , dfd,"g2" , dfd         , "g3"                                     ) ; else res.n_solved += 2 ;
+		if (work) uring.submit( IORING_OP_UNLINKAT  , dfd,"g3"                                                          ) ; else res.n_solved += 1 ;
+		// XXX : fix xattr in io_uring
+		//if (work) uring.submit( IORING_OP_SETXATTR , AT_FDCWD,"user.name" , sizeof(v) , v , 0  , abs_g_c ) ; else res.n_solved += 1 ;
+		//if (work) uring.submit( IORING_OP_GETXATTR , AT_FDCWD,"user.name" , sizeof(v) , v , -1 , abs_g_c ) ; else res.n_solved += 1 ;
+		//
+		if (work) uring.flush() ;
+	} catch (::string const&) {}  // if io_uring is not supported, ignore
 	if (work) ::close(dfd)  ;
 	//
 	return res ;
@@ -735,7 +772,7 @@ void self_test() {
 		//
 		if ( pid_t child=fork() ; !child ) {            // in child
 			tracee(dir_name) ;
-			exit(0) ;
+			::exit(0) ;
 		} else {                                        // in parent
 			if (child<0) throw "cannot spawn tracee"s ;
 			//
@@ -758,7 +795,7 @@ void self_test() {
 	catch (::exception const& e) { msg = e.what() ; }
 	if (!msg.empty()) {
 		log( "self-test broken : %s" , msg.c_str() ) ;
-		exit(2) ;
+		::exit(2) ;
 	}
 	log("done") ;
 }

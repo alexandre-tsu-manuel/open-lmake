@@ -13,7 +13,6 @@ compulsory = (
 ,	'groff'
 ,	'hostname'
 ,	'm4'
-,	'procps-ng'
 ,	'python3 python3-devel'
 ,	'wget'
 )
@@ -21,6 +20,13 @@ compulsory = (
 optional = (
 	'pcre2 pcre2-devel'
 ,)
+
+qemu = (
+	'bpftool libbpf-devel' # ebpf only works on qemu
+,	'clang'                # necessary to compile ebpf
+,	'kernel kernel-devel'
+,	'sudo'
+)
 
 ancillary = (
 	'procps-ng'
@@ -35,6 +41,21 @@ cmds = (
 	'''
 ,	f"dnf install -y {' '.join(compulsory)}"
 ,	f"dnf install -y {' '.join(optional  )}"
+	# tini is not available as a package
+,	f'''
+		dnf install -y {' '.join(qemu)}                                                                     \\
+	&&	wget -O /usr/bin/tini "https://github.com/krallin/tini/releases/download/v0.19.0/tini-static-amd64" \\
+	&&	chmod a+x /usr/bin/tini
+	'''
 ,	f"dnf install -y {' '.join(ancillary )}"
 ,	'dnf clean all'
+,	'''
+		kver=$(ls /lib/modules | sort -V | tail -n 1) \\
+	&&	dracut                                        \\
+			--force                                                  \\
+			--no-hostonly                                            \\
+			--kver $kver                                             \\
+			--add-drivers "virtio_blk virtio_pci virtio_ring virtio" \\
+			/boot/initramfs-$kver.img
+	'''
 )

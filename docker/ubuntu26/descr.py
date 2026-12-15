@@ -11,7 +11,6 @@ compulsory = (
 ,	'groff'
 ,	'm4'
 ,	'python3-dev'
-,	'tini'
 ,	'wget'
 )
 
@@ -30,6 +29,7 @@ qemu = (
 ,	'linux-tools-common'
 ,	'linux-tools-generic'
 ,	'sudo'
+,	'tini'
 )
 
 debian = (
