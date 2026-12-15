@@ -100,10 +100,10 @@ namespace EbpfDaemon {
 			if (sz<sizeof(EbpfEventHdr)) throw "event too short"s ;
 			//
 			EbpfEventHdr const& hdr = *static_cast<EbpfEventHdr const*>(data) ;
-			if (_done) throw "event received after done"s ;
-			switch (hdr.kind) {
+			if (_done) return ;                                                           // this is not strictly impossible in case of race (there is a small window when a sub-process ...
+			switch (hdr.kind) {                                                           // ... still alive when top-level job process dies)
 				case EBPF_JOB_START : _started = true ; break ;
-				case EBPF_JOB_END   :  _done   = true ; break ;
+				case EBPF_JOB_END   : _done    = true ; break ;
 				default             : ;
 			}
 			if (!_started) throw "event received before start"s ;

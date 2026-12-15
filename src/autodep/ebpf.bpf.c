@@ -570,27 +570,29 @@ int on_sys_enter_symlinkat(struct trace_event_raw_sys_enter* ctx) {
 		EbpfJobInfo* ji  = g_job_infos + jid                                                                ;                                                  // ... 16-bit indexes
 		Task       * tv  = bpf_task_storage_get( &tasks , t , 0/*value*/ , BPF_LOCAL_STORAGE_GET_F_CREATE ) ; if ( !tv                            ) return 0 ;
 		//
-		tv->seq_id     = ++g_seq_id                     ;                                                                                                      // 0 is reserved to mean no seq id
-		tv->job_id     = jid                            ;
-		tv->is_tracer  = true                           ;                                                                                                      // jobs are registered by tracer
 		tv->ev.hdr.key = (uint32_t)BPF_CORE_READ(t,pid) ;                                                                                                      // pid field is actually the tid
 		ji->fnv_seed1  = bpf_get_prandom_u32()          ; ji->fnv_seed1 = (ji->fnv_seed1<<32) | bpf_get_prandom_u32() ;                                        // random 64-bits
 		ji->fnv_seed2  = bpf_get_prandom_u32()          ; ji->fnv_seed2 = (ji->fnv_seed2<<32) | bpf_get_prandom_u32() ;                                        // .
 		ji->readdir_ok = req.register_.readdir_ok       ;
-		ji->seq_id     = tv->seq_id                     ;
+		ji->seq_id     = ++g_seq_id                     ;                                                                                                      // 0 is reserved to mean no seq id
+		tv->job_id     = jid                            ;
+		tv->is_tracer  = true                           ;                                                                                                      // jobs are registered by tracer
 		return 0 ;
 	}
 	Task* tv = bpf_task_storage_get( &tasks , t , 0/*value*/ , 0/*flags*/ ) ; if (!tv) return 0 ;       // note : do not consider disabled to manipulate disabled
 	switch (req.proc) {
 		case EBPF_MAGIC_DISABLE : tv->disabled = true  ; break ;
 		case EBPF_MAGIC_ENABLE  : tv->disabled = false ; break ;
-		case EBPF_MAGIC_JOB     :
-			if (!tv->is_tracer) return 0 ;                                                              // called from tracee, but before this call, it used to be tracer
+		case EBPF_MAGIC_JOB     : {
+			/**/                                   if ( !tv->is_tracer      ) return 0 ;                // called from tracee, but before this call, it used to be tracer
+			uint32_t     jid = tv->job_id        ; if ( !jid || jid>=N_JOBS ) return 0 ;                // XXX/ : clang seems to bug with 16-bit indexes
+			EbpfJobInfo* ji  = g_job_infos + jid ;
 			tv->is_tracer   = false          ;
 			tv->is_job      = true           ;
+			tv->seq_id      = ji->seq_id     ;
 			tv->ev.hdr.kind = EBPF_JOB_START ;
 			_emit_simple( t , tv ) ;
-		break ;
+		} break ;
 		case EBPF_MAGIC_ROOT : {
 			if (!tv->is_tracer) return 0 ;
 			uint32_t     jid      = tv->job_id                                     ; if (jid>=N_JOBS) return 0 ;

@@ -614,8 +614,8 @@ struct IoUring {
 	}
 	// services
 	void submit( uint8_t op , int fd1 , const char* addr1 , int opt1=-1 , const char* opt2=nullptr , uint32_t flags=-1 , const char* addr3=nullptr ) {
-		uint            tail = *sq_tail  ; if ((tail&ring_mask)!=tail) throw "queue is too short"s ;
-		::io_uring_sqe& sqe = sqes[tail] ; sqe = {} ;
+		uint            tail = *sq_tail   ; if ((tail&ring_mask)!=tail) throw "queue is too short"s ;
+		::io_uring_sqe& sqe  = sqes[tail] ; sqe = {} ;
 		//
 		/**/                     sqe.flags      = IOSQE_ASYNC|IOSQE_IO_LINK ; // ensure ordered execution
 		/**/                     sqe.opcode     =       op                  ;
@@ -631,8 +631,8 @@ struct IoUring {
 		n_reqs++ ;
 	}
 	void flush() {
-		if (__atomic_load_n(sq_flags,__ATOMIC_ACQUIRE)&IORING_SQ_NEED_WAKEUP) ::syscall( SYS_io_uring_enter , ring_fd , 0 , 0 , IORING_ENTER_SQ_WAKEUP , nullptr , 0 ) ;
-		int rc = ::syscall( SYS_io_uring_enter, ring_fd , 0 , n_reqs , IORING_ENTER_GETEVENTS , nullptr , 0 ) ; if (rc!=0) throw "cannot wait fo io_uring to complete"s ;
+		if (__atomic_load_n(sq_flags,__ATOMIC_ACQUIRE)&IORING_SQ_NEED_WAKEUP) ::syscall( SYS_io_uring_enter , ring_fd , 0/*to_submit*/ , 0/*min_complete*/ , IORING_ENTER_SQ_WAKEUP , nullptr , 0 ) ;
+		int rc = ::syscall( SYS_io_uring_enter, ring_fd , 0/*to_submit*/ , n_reqs , IORING_ENTER_GETEVENTS , nullptr , 0 ) ; if (rc<0) throw "cannot wait fo io_uring to complete"s ;
 	}
 	// data
 	int             ring_fd    = -1      ;
@@ -655,7 +655,7 @@ Consumer tracee(::string dir_name={}) {
 	//
 	if (work) RingBufBase::s_start_job() ;
 	//
-	int                dfd      ;
+	int                dfd      = -1                 ;
 	::string           abs_f    = dir_name+"/f"      ;
 	const char*        abs_f_c  = abs_f.c_str()      ;
 	char               arg0[2]  = "f"                ;
@@ -738,21 +738,25 @@ Consumer tracee(::string dir_name={}) {
 	try {
 		IoUring uring { work } ;
 		//
-		if (work) uring.submit( IORING_OP_OPENAT    , dfd,"g"  , 0           , 0                             , O_RDONLY ) ; else res.n_solved += 1 ;
-		if (work) uring.submit( IORING_OP_OPENAT2   , dfd,"g"  , sizeof(how) , reinterpret_cast<char*>(&how)            ) ; else res.n_solved += 1 ;
-		if (work) uring.submit( IORING_OP_MKDIRAT   , dfd,"d"  , 0777                                                   ) ; else res.n_solved += 1 ;
-		if (work) uring.submit( IORING_OP_STATX     , dfd,"g"  , STATX_SIZE  , reinterpret_cast<char*>(&stx)            ) ; else res.n_solved += 1 ;
-		if (work) uring.submit( IORING_OP_SYMLINKAT , dfd,"g"  , -1          , "l"                                      ) ; else res.n_solved += 1 ;
-		if (work) uring.submit( IORING_OP_LINKAT    , dfd,"g"  , dfd         , "g2"                                     ) ; else res.n_solved += 2 ;
-		if (work) uring.submit( IORING_OP_RENAMEAT  , dfd,"g2" , dfd         , "g3"                                     ) ; else res.n_solved += 2 ;
-		if (work) uring.submit( IORING_OP_UNLINKAT  , dfd,"g3"                                                          ) ; else res.n_solved += 1 ;
+		if (work) uring.submit( IORING_OP_OPENAT    , dfd,"g"             , 0           , 0                             , O_RDONLY                 ) ; else res.n_solved += 1 ;
+		if (work) uring.submit( IORING_OP_OPENAT2   , dfd,"g"             , sizeof(how) , reinterpret_cast<char*>(&how)                            ) ; else res.n_solved += 1 ;
+		if (work) uring.submit( IORING_OP_MKDIRAT   , dfd,"d"             , 0777                                                                   ) ; else res.n_solved += 1 ;
+		if (work) uring.submit( IORING_OP_STATX     , dfd,"g"             , STATX_SIZE  , reinterpret_cast<char*>(&stx)                            ) ; else res.n_solved += 1 ;
+		if (work) uring.submit( IORING_OP_SYMLINKAT , dfd,"g"             , -1          , "l"                                                      ) ; else res.n_solved += 1 ;
+		if (work) uring.submit( IORING_OP_LINKAT    , dfd,"g"             , dfd         , "g2"                                                     ) ; else res.n_solved += 2 ;
+		if (work) uring.submit( IORING_OP_RENAMEAT  , dfd,"g2"            , dfd         , "g3"                                                     ) ; else res.n_solved += 2 ;
+		if (work) uring.submit( IORING_OP_UNLINKAT  , dfd,"g3"                                                                                     ) ; else res.n_solved += 1 ;
+		if (work) uring.submit( IORING_OP_OPENAT    , dfd,"io_uring_done" , 0           , 0                             , O_WRONLY|O_CREAT|O_TRUNC ) ; else res.n_solved += 1 ;
 		// XXX : fix xattr in io_uring
 		//if (work) uring.submit( IORING_OP_SETXATTR , AT_FDCWD,"user.name" , sizeof(v) , v , 0  , abs_g_c ) ; else res.n_solved += 1 ;
 		//if (work) uring.submit( IORING_OP_GETXATTR , AT_FDCWD,"user.name" , sizeof(v) , v , -1 , abs_g_c ) ; else res.n_solved += 1 ;
 		//
 		if (work) uring.flush() ;
+		if (work) ::syscall( SYS_newfstatat , dfd,"io_uring_done" , &st , 0 ) ; else res.n_solved += 1 ;
+
 	} catch (::string const&) {}  // if io_uring is not supported, ignore
-	if (work) ::close(dfd)  ;
+	if ( work && !S_ISREG(st.st_mode) ) throw "io_uring not flushed" ;
+	if ( work                         ) ::close(dfd)  ;
 	//
 	return res ;
 }
@@ -771,7 +775,8 @@ void self_test() {
 		RingBufBase::s_add_root( {.root_id=EBPF_ROOT_ID_REPO,.is_overlay=false,.has_sub=false} , dir_name , true/*add_uphill*/ ) ;
 		//
 		if ( pid_t child=fork() ; !child ) {            // in child
-			tracee(dir_name) ;
+			try                       { tracee(dir_name) ;                                         }
+			catch (::string const& e) { fprintf(stderr,"from tracee : %s\n",e.c_str()) ; exit(1) ; }
 			::exit(0) ;
 		} else {                                        // in parent
 			if (child<0) throw "cannot spawn tracee"s ;
