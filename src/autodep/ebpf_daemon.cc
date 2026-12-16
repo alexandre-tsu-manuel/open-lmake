@@ -649,7 +649,8 @@ struct IoUring {
 
 // goal of self test is to ensure all ebpf hooks are actually attached
 Consumer tracee(::string dir_name={}) {
-	bool work = !dir_name.empty() ;
+	bool work          = !dir_name.empty() ;
+	bool io_uring_done = false             ;
 	//
 	Consumer res ;
 	//
@@ -753,10 +754,10 @@ Consumer tracee(::string dir_name={}) {
 		//
 		if (work) uring.flush() ;
 		if (work) ::syscall( SYS_newfstatat , dfd,"io_uring_done" , &st , 0 ) ; else res.n_solved += 1 ;
-
-	} catch (::string const&) {}  // if io_uring is not supported, ignore
-	if ( work && !S_ISREG(st.st_mode) ) throw "io_uring not flushed" ;
-	if ( work                         ) ::close(dfd)  ;
+		if (work) io_uring_done = true ;
+	} catch (::string const&) {}                                                        // if io_uring is not supported, ignore
+	if ( work && io_uring_done && !S_ISREG(st.st_mode) ) throw "io_uring not flushed" ;
+	if ( work                                          ) ::close(dfd)  ;
 	//
 	return res ;
 }
@@ -774,11 +775,11 @@ void self_test() {
 		::mkdir                 ( dir_name.c_str() , 0777 ) ;
 		RingBufBase::s_add_root( {.root_id=EBPF_ROOT_ID_REPO,.is_overlay=false,.has_sub=false} , dir_name , true/*add_uphill*/ ) ;
 		//
-		if ( pid_t child=fork() ; !child ) {            // in child
-			try                       { tracee(dir_name) ;                                         }
-			catch (::string const& e) { fprintf(stderr,"from tracee : %s\n",e.c_str()) ; exit(1) ; }
+		if ( pid_t child=fork() ; !child ) {                                            // in child
+			try                       { tracee(dir_name) ;                            }
+			catch (::string const& e) { log("from tracee : %s",e.c_str()) ; exit(1) ; }
 			::exit(0) ;
-		} else {                                        // in parent
+		} else {                                                                        // in parent
 			if (child<0) throw "cannot spawn tracee"s ;
 			//
 			int           fd    = ::epoll_create1(EPOLL_CLOEXEC)                                 ;
@@ -800,7 +801,7 @@ void self_test() {
 	catch (::exception const& e) { msg = e.what() ; }
 	if (!msg.empty()) {
 		log( "self-test broken : %s" , msg.c_str() ) ;
-		::exit(2) ;
+		::_exit(2) ;
 	}
 	log("done") ;
 }
