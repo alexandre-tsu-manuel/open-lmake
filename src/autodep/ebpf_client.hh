@@ -113,9 +113,11 @@ namespace EbpfDaemon {
 				case EBPF_THREAD_START : if ( !_ctxs.insert({ hdr.key , {hdr.start.pid,hdr.start.tid} }).second ) throw "double thread start"s ; break ;
 				default                : ;
 			}
-			ThreadCtx& ctx = _ctxs.at(hdr.key) ;
 			if (hdr.kind>=EBPF_HAS_DATA) {
 				std::string path = s_mk_path({ static_cast<const char*>(data)+sizeof(EbpfEventHdr) , sz-sizeof(EbpfEventHdr) }) ;
+				if (hdr.kind==EBPF_PANIC) throw path ;
+				ThreadCtx& ctx = _ctxs.at(hdr.key) ;
+				//
 				if (hdr.kind==EBPF_DST) {
 					ctx.dst_hdr  =           hdr   ;
 					ctx.dst_path = std::move(path) ;
@@ -133,7 +135,7 @@ namespace EbpfDaemon {
 				case EBPF_JOB_END    :
 				case EBPF_PROC_END   :
 				case EBPF_THREAD_END : if (!_ctxs.erase(hdr.key)) throw "double thread end"s ;  break ;
-				default              : if (hdr.flags&EBPF_F_STOP) _to_wake_up.insert(ctx.pid) ;                                // restart if not ended
+				default              : if (hdr.flags&EBPF_F_STOP) _to_wake_up.insert(_ctxs.at(hdr.key).pid) ;                                // restart if not ended
 			}
 			if ( !_to_wake_up.empty() && ring__avail_data_size(ring_buffer__ring(_ring_buf,0/*idx*/))<EBPF_RING_BUF_MARGIN ) { // restart stopped processes when queue level is low enough
 				for( pid_t pid : _to_wake_up ) kill( pid , SIGCONT ) ;

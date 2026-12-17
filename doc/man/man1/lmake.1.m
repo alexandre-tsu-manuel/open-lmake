@@ -222,7 +222,7 @@ Bullet B_($LMAKE_ARGS), although used by B_(lmake), is not passed to jobs.
 Bullet B_($PATH) is reset to the default path for the system, plus the OpenLmake bin dir.
 Bullet B_($PYTHONPATH) is set to the OpenLmake lib dir.
 Bullet Unless set to empty, B_($TMPDIR) is redirected to an isolated, empty dir which is cleaned up at the end of each job execution.
-	This way, the job can freely use this dir and need not take care of clean-up.
+	This way, the job can freely use this dir and need not take care of cleanup.
 .LP
 Moreover, a few variables are set during job execution :
 Bullet B_($JOB_ID) is set to an integer specific of a job.

@@ -19,8 +19,9 @@ descr = argv[1]
 
 extra_path = ''
 final      = f'''
-	useradd -m --uid {uid} --home-dir {home} {user}   \\
-&&	passwd -d {user}                                  \\
+	{{ ! getent passwd {uid} >/dev/null 2>/dev/null || userdel -r $( getent passwd {uid} | cut -d: -f1) ; }} \\
+&&	useradd -m --uid {uid} --home-dir {home} {user}                                                          \\
+&&	passwd -d {user}                                                                                         \\
 &&	echo '{user} ALL = NOPASSWD: ALL' >> /etc/sudoers
 '''
 

@@ -291,7 +291,18 @@ class World32(Rule) :
 	target = 'world_32.h'
 	cmd = r'''
 		if [ "$(cat sys_config.dir/HAS_32)" ] ; then
-			echo '#include <syscall.h>'  | {gxx} -E -dM -m32 -xc++ - | grep    '#define  *__NR_' | sed 's: __NR_: SYS32_:'     | sort
+			echo '#ifndef WORLD_32_H'
+			echo '#define WORLD_32_H'
+			echo '#include <syscall.h>'  | {gxx} -E -dM -m32 -xc++ - | grep    '#define  *__NR_' | sed 's: __NR_: SYS32_:' | sort -n -k3
+			echo '#endif'
+		fi
+	'''
+
+class NpWorld32(Rule) :
+	target = 'np_world_32.hh'
+	cmd = r'''
+		if [ "$(cat sys_config.dir/HAS_32)" ] ; then
+			echo '#pragma once'
 			echo 'namespace World32 {{'
 			echo '#include <sys/user.h>' | {gxx} -E     -m32 -xc++ - | grep -v '^# *[0-9]'       | sed 's:\<long  *int\>:int:'
 			echo '}}'

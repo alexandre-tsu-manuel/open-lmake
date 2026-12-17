@@ -56,7 +56,7 @@ If used in conjonction with the B_(kill_sigs) attribute with a handler to manage
 it may be that the command following the call to B_(lcheck_deps) does not see the signal.
 This is due to a race condition in I_(bash) when command is just starting.
 .LP
-This may be annoying if said command was supposed to do some clean up or if it is very long.
+This may be annoying if said command was supposed to do some cleanup or if it is very long.
 The solution in this case is to pass the B_(--sync) option to B_(lcheck_deps).
 This has a small cost in the general case where deps are actually up-to-date, but provides a reliable way to kill the job as B_(lcheck_deps) will still be running when signal fires up.
 

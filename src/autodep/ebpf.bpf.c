@@ -13,9 +13,9 @@
 // Files that can be neither deps nor targets (i.e. not lying in the repo nor in a source dir) are filtered out here, they are 90% of the accesses.
 //
 // Hooks are chosen to be as stable as possible :
-// - tracepoints (sys_exit, sched_process_fork, sched_process_exit, task_newtask)
+// - tracepoints (sys_enter, sys_exit, sched_process_fork, sched_process_exit, task_newtask)
 // - LSM entry points (security_*), they are global functions called from all the paths we are interested in and they are passed already resolved objects
-// - filename_lookup, a global function through which all the syscalls that just resolve a path go
+// - filename_lookup might be inlined, if it is the case, we only lose perf (as userland has to rebuild real path) but accesses are still reported
 // - io_uring handlers (io_openat2, ...), they are called through a table, hence they cannot be inlined
 // As none of the functions has a guaranteed interface, the daemon checks at start-up that each of them actually fires (cf. ebpf_daemon.cc).
 //
@@ -46,8 +46,6 @@
 #include <bpf/bpf_core_read.h>
 #include <linux/errno.h>
 #include <linux/unistd.h> // for __NR_* macros
-
-#include "sys_config.h"
 
 #include "syscall_tab.h"
 
@@ -80,10 +78,11 @@ char LICENSE[] SEC("license") = "GPL" ; // required to use GPL-only helpers
 #define HAS_STAMPS bpf_core_enum_value_exists(enum bpf_func_id,BPF_FUNC_ktime_get_tai_ns)
 
 // intitialized at startup by daemon
-const volatile uint64_t    Version                          = 0       ; // to ensure jobs connect to the right filter
-const volatile EbpfScEntry Syscalls[(1+HAS_32)][N_SYSCALLS] = {{0}}   ; // 0 if syscall is not tracked
-const volatile uint32_t    NJobs                            = N_JOBS  ;
-const volatile uint32_t    NRoots                           = N_ROOTS ;
+const volatile uint64_t    Version                             = 0       ; // to ensure jobs connect to the right filter
+const volatile EbpfScEntry Syscalls   [(1+HAS_32)][N_SYSCALLS] = {{0}}   ; // 0 if syscall is not tracked
+const volatile int         NrSymlinkat[(1+HAS_32)]             = {0  }   ;
+const volatile uint32_t    NJobs                               = N_JOBS  ;
+const volatile uint32_t    NRoots                              = N_ROOTS ;
 
 //
 // globals
@@ -157,6 +156,24 @@ struct {
 	__array( values      , RootTab                    ) ;
 } root_tabs SEC(".maps") ;
 
+// for io_uring
+typedef struct {
+    uint32_t key             ;
+	bool     active          ;
+	bool     no_follow       ;
+	uint     flags           ;
+	int      dfd1            ;
+	int      dfd2            ;
+    char     path1[PATH_MAX] ;
+    char     path2[PATH_MAX] ;
+} IoCtx ;
+struct {
+	__uint( type      , BPF_MAP_TYPE_TASK_STORAGE ) ;
+	__uint( map_flags , BPF_F_NO_PREALLOC         ) ;
+	__type( key       , int                       ) ;
+	__type( value     , IoCtx                     ) ;
+} io_ctxs SEC(".maps") ;
+
 //
 // utils
 //
@@ -210,6 +227,24 @@ static __always_inline void _fill_args( bool is_32 , uint64_t args[6] , struct p
 		args[4] = (uint32_t)args[4] ;
 		args[5] = (uint32_t)args[5] ;
 	}
+}
+
+static __always_inline uint64_t _get_arg1( bool is_32 , struct pt_regs* regs ) {
+	uint64_t arg1 ;
+	#if defined(TARGET_ARCH_x86_64)
+		if (is_32) arg1 = BPF_CORE_READ(regs,cx) ;
+		else       arg1 = BPF_CORE_READ(regs,si) ;
+	#elif defined(TARGET_ARCH_aarch64)
+		arg1 = BPF_CORE_READ(regs,regs[1]) ;
+	#elif defined(TARGET_ARCH_arm)
+		arg1 = BPF_CORE_READ(regs,uregs[1]) ;
+	#elif defined(TARGET_ARCH_s390x) || defined(TARGET_ARCH_s390)
+		arg1 = BPF_CORE_READ(regs,gprs[3]) ;
+	#else
+		#error "unsupported architecture"
+	#endif
+	if (is_32) arg1 = (uint32_t)arg1 ;
+	return arg1 ;
 }
 
 #define HAS_FIELD(s,f) bpf_core_field_exists(((struct s*)0)->f)
@@ -455,12 +490,12 @@ static __always_inline pid_t _get_tid(struct task_struct *t) { return _get_ptid(
 // emission
 //
 
-static __always_inline void _reset_ev(Task* tv) {
+static __always_inline void _reset_ev( Task* tv , bool full ) {
 	EbpfEvent* ev      = &tv->ev         ;
-	uint32_t   key     = ev->hdr.key     ;         // empty event, but keep these field
+	uint32_t   key     = ev->hdr.key     ;         // empty event, but keep these fields
 	uint16_t   syscall = ev->hdr.syscall ;         // .
 	//
-	if (ev->hdr.kind>=EBPF_SYSCALL) {              // reset syscall-wide infos at end of syscall
+	if (full) {                                    // reset syscall-wide infos
 		tv->last_lnk_root_id = EBPF_ROOT_ID_NONE ;
 		tv->need_stop        = false             ;
 		tv->is_overlay       = false             ;
@@ -533,8 +568,8 @@ Send :
 			return false/*ok*/ ;
 		}
 	}
-	// clean up
-	_reset_ev(tv) ;
+	// cleanup
+	_reset_ev( tv , kind>=EBPF_SYSCALL ) ;
 	return true/*ok*/ ;
 }
 static __always_inline bool/*ok*/ _emit_simple( struct task_struct* t , Task* tv ) {                                          // to use when rc/expect_exist is useless
@@ -554,38 +589,39 @@ static __always_inline void _panic( Task* tv , const char* reason ) {
 // process tracking
 //
 
-// handle magic reqs
-SEC("tp/syscalls/sys_enter_symlinkat")
-int on_sys_enter_symlinkat(struct trace_event_raw_sys_enter* ctx) {
-	int                 fd    = (int        )ctx->args[1/*newdirfd*/]                      ; if (fd!=EBPF_MAGIC_FD        ) return 0 ;
-	const char*         name  = (const char*)ctx->args[2/*linkpath*/]                      ;
-	void              * value = (void*      )ctx->args[0/*target  */]                      ;
-	struct task_struct* t     = bpf_get_current_task_btf()                                 ;
-	EbpfMagicReq        req   ;
-	long                rc    = bpf_probe_read_user( &req , sizeof(EbpfMagicReq) , value ) ; if (rc!=0                    ) return 0 ;
-	/**/                                                                                     if (req.magic!=EBPF_MAGIC_VAL) return 0 ; // avoid plain user code to trigger our magic by chance
+// XXX/ : dont use SEC("tp/syscalls/xxx") : with some kernels (seen with ubuntu 7.0.0-44 with tp/syscalls/sys_enter_symlinkat), it only fires on cpu 0
+// Such tracepoints go through perf, and for syscalls with user string args, perf_syscall_enter returns early if there is no perf event on current cpu, ignoring attached bpf programs
+// and libbpf only opens its perf event on cpu 0
+
+static __noinline void _do_magic( struct task_struct* t , bool is_32 , struct pt_regs* regs ) {
+	uint64_t     args[8] = { 0 }   ; _fill_args( is_32 , args , regs ) ;
+	const char*  name    = (const char*)args[2] ;
+	void*        value   = (void*      )args[0] ;
+	EbpfMagicReq req     ;
+	long         rc      = bpf_probe_read_user( &req , sizeof(EbpfMagicReq) , value ) ; if (rc!=0                    ) return ;
+	/**/                                                                                if (req.magic!=EBPF_MAGIC_VAL) return ; // avoid plain user code to trigger our magic by chance
 	if (req.proc==EBPF_MAGIC_REGISTER) {
-		/**/                                                                                                  if ( req.register_.version!=Version ) return 0 ; // not the right filter
-		uint32_t     jid = req.register_.job_id                                                             ; if ( !jid || jid>=N_JOBS            ) return 0 ; // XXX/ : clang seems to bug with ...
-		EbpfJobInfo* ji  = g_job_infos + jid                                                                ;                                                  // ... 16-bit indexes
-		Task       * tv  = bpf_task_storage_get( &tasks , t , 0/*value*/ , BPF_LOCAL_STORAGE_GET_F_CREATE ) ; if ( !tv                            ) return 0 ;
+		/**/                                                                                                  if ( req.register_.version!=Version ) return ; // not the right filter
+		uint32_t     jid = req.register_.job_id                                                             ; if ( !jid || jid>=N_JOBS            ) return ; // XXX/ : clang seems to bug with ...
+		EbpfJobInfo* ji  = g_job_infos + jid                                                                ;                                                // ... 16-bit indexes
+		Task       * tv  = bpf_task_storage_get( &tasks , t , 0/*value*/ , BPF_LOCAL_STORAGE_GET_F_CREATE ) ; if ( !tv                            ) return ;
 		//
-		tv->ev.hdr.key = (uint32_t)BPF_CORE_READ(t,pid) ;                                                                                                      // pid field is actually the tid
-		ji->fnv_seed1  = bpf_get_prandom_u32()          ; ji->fnv_seed1 = (ji->fnv_seed1<<32) | bpf_get_prandom_u32() ;                                        // random 64-bits
-		ji->fnv_seed2  = bpf_get_prandom_u32()          ; ji->fnv_seed2 = (ji->fnv_seed2<<32) | bpf_get_prandom_u32() ;                                        // .
+		tv->ev.hdr.key = (uint32_t)BPF_CORE_READ(t,pid) ;                                                                                                    // pid field is actually the tid
+		ji->fnv_seed1  = bpf_get_prandom_u32()          ; ji->fnv_seed1 = (ji->fnv_seed1<<32) | bpf_get_prandom_u32() ;                                      // random 64-bits
+		ji->fnv_seed2  = bpf_get_prandom_u32()          ; ji->fnv_seed2 = (ji->fnv_seed2<<32) | bpf_get_prandom_u32() ;                                      // .
 		ji->readdir_ok = req.register_.readdir_ok       ;
-		ji->seq_id     = ++g_seq_id                     ;                                                                                                      // 0 is reserved to mean no seq id
+		ji->seq_id     = ++g_seq_id                     ;                                                                                                    // 0 is reserved to mean no seq id
 		tv->job_id     = jid                            ;
-		tv->is_tracer  = true                           ;                                                                                                      // jobs are registered by tracer
-		return 0 ;
+		tv->is_tracer  = true                           ;                                                                                                    // jobs are registered by tracer
+		return ;
 	}
-	Task* tv = bpf_task_storage_get( &tasks , t , 0/*value*/ , 0/*flags*/ ) ; if (!tv) return 0 ;       // note : do not consider disabled to manipulate disabled
+	Task* tv = bpf_task_storage_get( &tasks , t , 0/*value*/ , 0/*flags*/ ) ; if (!tv) return ;         // do not consider disabled to manipulate disabled
 	switch (req.proc) {
 		case EBPF_MAGIC_DISABLE : tv->disabled = true  ; break ;
 		case EBPF_MAGIC_ENABLE  : tv->disabled = false ; break ;
 		case EBPF_MAGIC_JOB     : {
-			/**/                                   if ( !tv->is_tracer      ) return 0 ;                // called from tracee, but before this call, it used to be tracer
-			uint32_t     jid = tv->job_id        ; if ( !jid || jid>=N_JOBS ) return 0 ;                // XXX/ : clang seems to bug with 16-bit indexes
+			/**/                                   if ( !tv->is_tracer      ) return ;                  // called from tracee, but before this call, it used to be tracer
+			uint32_t     jid = tv->job_id        ; if ( !jid || jid>=N_JOBS ) return ;                  // XXX/ : clang seems to bug with 16-bit indexes
 			EbpfJobInfo* ji  = g_job_infos + jid ;
 			tv->is_tracer   = false          ;
 			tv->is_job      = true           ;
@@ -594,10 +630,10 @@ int on_sys_enter_symlinkat(struct trace_event_raw_sys_enter* ctx) {
 			_emit_simple( t , tv ) ;
 		} break ;
 		case EBPF_MAGIC_ROOT : {
-			if (!tv->is_tracer) return 0 ;
-			uint32_t     jid      = tv->job_id                                     ; if (jid>=N_JOBS) return 0 ;
+			if (!tv->is_tracer) return ;
+			uint32_t     jid      = tv->job_id                                     ; if (jid>=N_JOBS) return ;
 			EbpfJobInfo* ji       = g_job_infos + jid                              ;
-			void*        root_tab = bpf_map_lookup_elem( &root_tabs , &jid )       ; if (!root_tab  ) return 0 ;
+			void*        root_tab = bpf_map_lookup_elem( &root_tabs , &jid )       ; if (!root_tab  ) return ;
 			bool         is_plain = req.root.root_info.root_id>=EBPF_ROOT_ID_PLAIN ;
 			//
 			ji->is_overlay |= req.root.root_info.is_overlay ;                                           // maintain max of is_overlay fields to be pessimistic in cases where we dont know where we are
@@ -610,34 +646,38 @@ int on_sys_enter_symlinkat(struct trace_event_raw_sys_enter* ctx) {
 			}
 			{	// register in path based map
 				// XXX/ : bpf_probe_read_user_str returns 0 for an empty input
-				long    n1  = bpf_probe_read_user_str( tv->ev.data , PATH_MAX , name ) ; if (n1<0                )                                           break    ;
-				RootKey key = _root_key( tv->ev.data , jid )                           ; if (!key.val1&&!key.val2) { _panic(tv,"root dir must be canonic") ; return 0 ; }
+				long    n1  = bpf_probe_read_user_str( tv->ev.data , PATH_MAX , name ) ; if (n1<0                )                                           break  ;
+				RootKey key = _root_key( tv->ev.data , jid )                           ; if (!key.val1&&!key.val2) { _panic(tv,"root dir must be canonic") ; return ; }
 				//
 				bpf_map_update_elem( root_tab , &key , &req.root.root_info , is_plain?0:BPF_NOEXIST ) ; // in case of hash clash : better to be pessimistic (spurious deps instead of missing deps)
 			}
 		} break ;
 		default : ;
 	}
-    return 0 ;
 }
 
 static __always_inline int _new_task( struct task_struct* parent , struct task_struct* child , bool kernel_task ) {
 	Task* ptv = bpf_task_storage_get( &tasks , parent , 0/*value*/ , 0/*flags*/                     ) ; if (!ptv)                                              return 0 ;
 	Task* ctv = bpf_task_storage_get( &tasks , child  , 0/*.    */ , BPF_LOCAL_STORAGE_GET_F_CREATE ) ; if (!ctv) { _panic(ptv,"cannot create thread entry") ; return 0 ; }
-	//
-	ctv->seq_id           = ptv->seq_id                        ;
-	ctv->job_id           = ptv->job_id                        ;
-	ctv->is_tracer        = ptv->is_tracer                     ;
-	ctv->kernel_task      = kernel_task                        ;
-	ctv->ev.hdr.key       = (uint32_t)BPF_CORE_READ(child,pid) ; // pid field is actually the tid
-	ctv->ev.hdr.kind      = EBPF_THREAD_START                  ;
-	ctv->ev.hdr.start.pid = _get_pid(child)                    ;
-	ctv->ev.hdr.start.tid = _get_tid(child)                    ;
-	if (
+	bool is_proc =
 		!kernel_task
 	&&		BPF_CORE_READ( child  , group_leader,thread_pid )
 		!=	BPF_CORE_READ( parent , group_leader,thread_pid )
-	) ctv->ev.hdr.kind = EBPF_PROC_START ;
+	;
+	//
+	/**/         ctv->seq_id           = ptv->seq_id                        ;
+	/**/         ctv->job_id           = ptv->job_id                        ;
+	/**/         ctv->is_tracer        = ptv->is_tracer                     ;
+	/**/         ctv->kernel_task      = kernel_task                        ;
+	/**/         ctv->ev.hdr.key       = (uint32_t)BPF_CORE_READ(child,pid) ; // pid field is actually the tid
+	/**/         ctv->ev.hdr.start.pid = _get_pid(child)                    ;
+	/**/         ctv->ev.hdr.start.tid = _get_tid(child)                    ;
+	if (is_proc) ctv->ev.hdr.kind      = EBPF_PROC_START                    ;
+	else         ctv->ev.hdr.kind      = EBPF_THREAD_START                  ;
+	//
+	if (kernel_task) {
+		IoCtx* io_ctx = bpf_task_storage_get( &io_ctxs , child  , 0/*value*/ , BPF_LOCAL_STORAGE_GET_F_CREATE ) ; if (!io_ctx) { _panic(ctv,"cannot create io context entry") ; return 0 ; }
+	}
 	//
 	_emit_simple( child , ctv ) ;
 	return 0 ;
@@ -850,7 +890,7 @@ int BPF_PROG( on_follow_link , struct dentry* dentry , struct inode* inode , boo
 		_fill_ev_inode( ev , dentry ) ;
 		if (!_emit(t,tv,0/*rc*/,true/*expect_exist*/)) return 0 ;
 	} else {
-		_reset_ev(tv) ;
+		_reset_ev( tv , false/*full*/ ) ;
 	}
 	//
 	// manage target
@@ -942,7 +982,7 @@ SEC("fexit/security_path_link"   ) int BPF_PROG( on_path_link    ,              
 SEC("fexit/security_path_rename" ) int BPF_PROG( on_path_rename  , struct path* od,struct dentry* oe , struct path* nd,struct dentry* ne , uint f ) { return _do_nod2(oe,ne,true ,f) ; }
 
 //
-// end of syscalls
+// syscalls
 //
 
 static __always_inline bool/*ok*/ _process_2_files( struct task_struct* t , Task* tv , bool is_rename , int dfd1,const char* path1 , int dfd2,const char* path2 , uint flags , int rc ) {
@@ -977,17 +1017,28 @@ static __always_inline uint64_t get_arg( uint64_t args[8] , int i , uint64_t dfl
 
 SEC("tp_btf/sys_enter")
 int BPF_PROG( on_sys_enter , struct pt_regs* regs , long nr ) {
-	struct task_struct* t  = bpf_get_current_task_btf() ;
-	Task              * tv = _capturing1(t)             ; if (!tv) return 0 ;
-	EbpfEvent         * ev = &tv->ev                    ;
-	_reset_ev(tv) ;
+	struct task_struct* t = bpf_get_current_task_btf() ;
 	#if defined(TARGET_ARCH_x86_64)
 		nr &= ~X32_SYSCALL_BIT ;    // x32 has no effect on data structures we are sensitive to
 	#endif
+	#if HAS_32
+		bool is_32 = BPF_CORE_READ(t,thread_info.status) & SYSCALL_32 ;
+	#else
+		bool is_32 = false                                            ;
+	#endif
+	//
+	if ( nr==NrSymlinkat[is_32] && (int)_get_arg1(is_32,regs)==EBPF_MAGIC_FD ) {
+		_do_magic( t , is_32 , regs ) ;
+		nr = -1 ;                   // dont process as an access
+	}
+	//
+	Task     * tv = _capturing1(t) ; if (!tv) return 0 ;
+	EbpfEvent* ev = &tv->ev        ;
+	_reset_ev( tv , true/*full*/ ) ;
 	if ( nr<0 || nr>=N_SYSCALLS ) ev->hdr.syscall = 0x7fff ;
 	else                          ev->hdr.syscall = nr     ;
 	#if HAS_32
-		if (BPF_CORE_READ(t,thread_info.status)&SYSCALL_32) ev->hdr.syscall |= 0x8000 ;
+		if (is_32) ev->hdr.syscall |= 0x8000 ;
 	#endif
 	return 0 ;
 }
@@ -1078,33 +1129,14 @@ int BPF_PROG( on_sys_exit , struct pt_regs* regs , long rc ) {
 // args are laid out as for the equivalent syscall
 //
 
-typedef struct {
-    uint32_t key             ;
-	bool     active          ;
-	bool     no_follow       ;
-	uint     flags           ;
-	int      dfd1            ;
-	int      dfd2            ;
-    char     path1[PATH_MAX] ;
-    char     path2[PATH_MAX] ;
-} IoCtx ;
-struct {
-	__uint( type        , BPF_MAP_TYPE_PERCPU_ARRAY ) ;
-	__uint( max_entries , 1                         ) ;
-	__type( key         , uint32_t                  ) ;
-	__type( value       , IoCtx                     ) ;
-} io_ctxs SEC(".maps") ;
-static __always_inline IoCtx* get_io_ctx(Task* tv) {
-    uint32_t i = 0 ;
-    IoCtx* ctx = bpf_map_lookup_elem( &io_ctxs, &i ) ; if (!ctx) return 0 ;
-	return ctx ;
+static __always_inline IoCtx* _get_io_ctx(struct task_struct* t) {
+	return bpf_task_storage_get( &io_ctxs , t , 0/*value*/ , 0/*flags*/ ) ;
 }
 
 static __always_inline Task* _capturing_io( struct task_struct* t , int rc ) {
 	Task* tv = _capturing1(t) ; if (!tv) return 0 ;
 	if (_is_retry(rc)) {                            // request will be re-issued (typically from a worker)
-		tv->ev.hdr.kind = EBPF_NOP ;
-		_reset_ev(tv) ;
+		_reset_ev( tv , false/*full*/ ) ;
 		return 0 ;
 	}
 	return tv ;
@@ -1129,13 +1161,13 @@ static __always_inline const char* io_get_path_##typ##_##sfx(struct io_##typ* re
 	MK_ACCESS( typ , name , file_field )                                                                                            \
 	SEC( "fentry/io_"#name )                                                                                                        \
 	int BPF_PROG( on_io_##name##_entry , struct io_kiocb* req_ ) {                                                                  \
-		Task     * tv     = _capturing2()  ; if (!tv        ) return 0 ;                                                            \
-		EbpfEvent* ev     = &tv->ev        ;                                                                                        \
-		IoCtx    * io_ctx = get_io_ctx(tv) ; if (!io_ctx    ) return 0 ;                                                            \
-		/**/                                 if (io_ctx->key) return 0 ;                                                            \
-		ev->hdr.kind    = EBPF_NOP    ;                                                                                             \
+		struct task_struct* t      = bpf_get_current_task_btf() ;                                                                   \
+		Task              * tv     = _capturing1(t)             ; if (!tv        ) return 0 ;                                       \
+		EbpfEvent         * ev     = &tv->ev                    ;                                                                   \
+		IoCtx             * io_ctx = _get_io_ctx(t)             ; if (!io_ctx    ) return 0 ;                                       \
+		/**/                                                      if (io_ctx->key) return 0 ;                                       \
 		ev->hdr.syscall = __NR_##name ;                                                                                             \
-		_reset_ev(tv) ;                /* ensure last_lnk_root_id info is reset on all io_uring commands, even if not tracked */    \
+		_reset_ev( tv , true/*full*/ ) ; /* ensure last_lnk_root_id info is reset on all io_uring commands */                       \
 		/**/                                                                                                                        \
 		struct io_##typ* req               = (struct io_##typ*)(req_+0)                                   ;                         \
 		/**/             io_ctx->active    = active_expr                                                  ;                         \
@@ -1151,7 +1183,7 @@ static __always_inline const char* io_get_path_##typ##_##sfx(struct io_##typ* re
 		struct task_struct* t            = bpf_get_current_task_btf() ;                                                             \
 		Task              * tv           = _capturing_io(t,rc)        ; if (!tv                     ) return 0 ;                    \
 		EbpfEvent         * ev           = &tv->ev                    ;                                                             \
-		IoCtx             * io_ctx       = get_io_ctx(tv)             ; if (!io_ctx                 ) return 0 ;                    \
+		IoCtx             * io_ctx       = _get_io_ctx(t)             ; if (!io_ctx                 ) return 0 ;                    \
 		/**/                                                            if (io_ctx->key!=ev->hdr.key) return 0 ;                    \
 		EbpfEventKind       kind         = kind_expr                  ;                                                             \
 		bool                expect_exist ;                                                                                          \
@@ -1176,45 +1208,46 @@ static __always_inline const char* io_get_path_##typ##_##sfx(struct io_##typ* re
 	_IO_DO1( name , typ , file_field , kind_expr , active_flags_expr , inactive_flags_expr , AT_FDCWD , no_follow_expr , active_expr )
 
 #define IO_DO2( name , typ , is_rename ) \
-	MK_ACCESS( typ , old_##name , oldpath )                                                                                      \
-	MK_ACCESS( typ , new_##name , newpath )                                                                                      \
-	SEC( "fentry/io_"#name )                                                                                                     \
-	int BPF_PROG( on_io_##name##_entry , struct io_kiocb* req_ ) {                                                               \
-		Task     * tv     = _capturing2()  ; if (!tv        ) return 0 ;                                                         \
-		EbpfEvent* ev     = &tv->ev        ;                                                                                     \
-		IoCtx    * io_ctx = get_io_ctx(tv) ; if (!io_ctx    ) return 0 ;                                                         \
-		/**/                                 if (io_ctx->key) return 0 ;                                                         \
-		ev->hdr.kind    = EBPF_NOP    ;                                                                                          \
-		ev->hdr.syscall = __NR_##name ;                                                                                          \
-		_reset_ev(tv) ;                /* ensure last_lnk_root_id info is reset on all io_uring commands, even if not tracked */ \
-		/**/                                                                                                                     \
-		struct io_##typ* req           = (struct io_##typ*)(req_+0)                                    ;                         \
-		/**/             io_ctx->flags = BPF_CORE_READ(req,flags  )                                    ;                         \
-		/**/             io_ctx->dfd1  = BPF_CORE_READ(req,old_dfd)                                    ;                         \
-		/**/             io_ctx->dfd2  = BPF_CORE_READ(req,new_dfd)                                    ;                         \
-		const char*      path1         = io_get_path_##typ##_old_##name(req)                           ;                         \
-		const char*      path2         = io_get_path_##typ##_new_##name(req)                           ;                         \
-		int              n1            = bpf_probe_read_kernel_str( io_ctx->path1 , PATH_MAX , path1 ) ; if (n1<=0) return 0 ;   \
-		/**/             n1            = bpf_probe_read_kernel_str( io_ctx->path2 , PATH_MAX , path2 ) ; if (n1<=0) return 0 ;   \
-		/**/             io_ctx->key   = ev->hdr.key                                                   ;                         \
-		return 0 ;                                                                                                               \
-	}                                                                                                                            \
-	SEC( "fexit/io_"#name )                                                                                                      \
-	int BPF_PROG( on_io_##name##_exit , struct io_kiocb* req_ , uint issue_flags , int rc ) {                                    \
-		struct task_struct* t      = bpf_get_current_task_btf() ;                                                                \
-		Task              * tv     = _capturing_io(t,rc)        ; if (!tv                        ) return 0 ;                    \
-		IoCtx             * io_ctx = get_io_ctx(tv)             ; if (!io_ctx                    ) return 0 ;                    \
-		/**/                                                      if (io_ctx->key!=tv->ev.hdr.key) return 0 ;                    \
-		_process_2_files(                                                                                                        \
-			t , tv                                                                                                               \
-		,	is_rename                                                                                                            \
-		,	io_ctx->dfd1 , io_ctx->path1                                                                                         \
-		,	io_ctx->dfd2 , io_ctx->path2                                                                                         \
-		,	io_ctx->flags                                                                                                        \
-		,	rc                                                                                                                   \
-		) ;                                                                                                                      \
-		io_ctx->key = 0 ;                                                                                                        \
-		return 0 ;                                                                                                               \
+	MK_ACCESS( typ , old_##name , oldpath )                                                                                    \
+	MK_ACCESS( typ , new_##name , newpath )                                                                                    \
+	SEC( "fentry/io_"#name )                                                                                                   \
+	int BPF_PROG( on_io_##name##_entry , struct io_kiocb* req_ ) {                                                             \
+		struct task_struct* t      = bpf_get_current_task_btf() ;                                                              \
+		Task              * tv     = _capturing1(t)             ; if (!tv        ) return 0 ;                                  \
+		EbpfEvent         * ev     = &tv->ev                    ;                                                              \
+		IoCtx             * io_ctx = _get_io_ctx(t)             ; if (!io_ctx    ) return 0 ;                                  \
+		/**/                                                      if (io_ctx->key) return 0 ;                                  \
+		ev->hdr.kind    = EBPF_NOP    ;                                                                                        \
+		ev->hdr.syscall = __NR_##name ;                                                                                        \
+		_reset_ev( tv , true/*full*/ ) ; /* ensure last_lnk_root_id info is reset on all io_uring commands */                  \
+		/**/                                                                                                                   \
+		struct io_##typ* req           = (struct io_##typ*)(req_+0)                                    ;                       \
+		/**/             io_ctx->flags = BPF_CORE_READ(req,flags  )                                    ;                       \
+		/**/             io_ctx->dfd1  = BPF_CORE_READ(req,old_dfd)                                    ;                       \
+		/**/             io_ctx->dfd2  = BPF_CORE_READ(req,new_dfd)                                    ;                       \
+		const char*      path1         = io_get_path_##typ##_old_##name(req)                           ;                       \
+		const char*      path2         = io_get_path_##typ##_new_##name(req)                           ;                       \
+		int              n1            = bpf_probe_read_kernel_str( io_ctx->path1 , PATH_MAX , path1 ) ; if (n1<=0) return 0 ; \
+		/**/             n1            = bpf_probe_read_kernel_str( io_ctx->path2 , PATH_MAX , path2 ) ; if (n1<=0) return 0 ; \
+		/**/             io_ctx->key   = ev->hdr.key                                                   ;                       \
+		return 0 ;                                                                                                             \
+	}                                                                                                                          \
+	SEC( "fexit/io_"#name )                                                                                                    \
+	int BPF_PROG( on_io_##name##_exit , struct io_kiocb* req_ , uint issue_flags , int rc ) {                                  \
+		struct task_struct* t      = bpf_get_current_task_btf() ;                                                              \
+		Task              * tv     = _capturing_io(t,rc)        ; if (!tv                        ) return 0 ;                  \
+		IoCtx             * io_ctx = _get_io_ctx(t)             ; if (!io_ctx                    ) return 0 ;                  \
+		/**/                                                      if (io_ctx->key!=tv->ev.hdr.key) return 0 ;                  \
+		_process_2_files(                                                                                                      \
+			t , tv                                                                                                             \
+		,	is_rename                                                                                                          \
+		,	io_ctx->dfd1 , io_ctx->path1                                                                                       \
+		,	io_ctx->dfd2 , io_ctx->path2                                                                                       \
+		,	io_ctx->flags                                                                                                      \
+		,	rc                                                                                                                 \
+		) ;                                                                                                                    \
+		io_ctx->key = 0 ;                                                                                                      \
+		return 0 ;                                                                                                             \
 	}
 
 // io_openat calls io_openat2 on recent kernels (>=5.15), but protections on io_ctx->key make this double call harmless

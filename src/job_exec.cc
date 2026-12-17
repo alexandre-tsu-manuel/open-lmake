@@ -454,8 +454,8 @@ End :
 			exit(Rc::Fail,"after job execution : ",e) ;
 		}
 	}
-	try                       { g_start_info.exit() ;                             }
-	catch (::string const& e) { exit(Rc::Fail,"cannot cleanup namespaces : ",e) ; }                             // NO_COV defensive programming
+	try                       { g_start_info.exit() ;                              }
+	catch (::string const& e) { exit(Rc::Fail,"cannot clean up namespaces : ",e) ; }                            // NO_COV defensive programming
 	//
 	return 0 ;
 }

@@ -13,7 +13,11 @@ ifneq ($(shell uname),Linux)
     $(error can only compile under Linux)
 endif
 
-SUDO := SUDO_ASKPASS=/usr/bin/ssh-askpass sudo -A
+ifneq ($(wildcard /usr/bin/ssh-askpass),)
+    SUDO := SUDO_ASKPASS=/usr/bin/ssh-askpass sudo -A
+else
+    SUDO := sudo
+endif
 
 # mandatory
 MAKEFLAGS := -r -R                                                      # dont use default rules
@@ -509,15 +513,22 @@ ifeq ($(HAS_EBPF),1)
 src/autodep/vmlinux.h :
 	@echo generate $@
 	@$(BPFTOOL) btf dump file /sys/kernel/btf/vmlinux format c >$@
-src/autodep/ebpf.bpf.o : src/autodep/ebpf.bpf.c src/autodep/ebpf_event.h src/autodep/vmlinux.h
+#
+src/autodep/ebpf.bpf.o src/autodep/ebpf.bpf.i : src/autodep/ebpf_event.h src/autodep/vmlinux.h
+ifneq ($(HAS_32),)
+    src/autodep/ebpf.bpf.o src/autodep/ebpf.bpf.i : world_32.h
+endif
+src/autodep/ebpf.bpf.o : src/autodep/ebpf.bpf.c
 	@echo $(EBPF_CLANG) -target bpf to $@
 	@$(EBPF_CLANG) -g -O3 -Werror -fms-extensions -Wno-microsoft-anon-tag -target bpf -DTARGET_ARCH_$$(uname -m) -iquote . -iquote src/autodep $(EBPF_INC) -c -o $@ $<
-src/autodep/ebpf.bpf.i : src/autodep/ebpf.bpf.c src/autodep/ebpf_event.h src/autodep/vmlinux.h
-	@echo $(EBPF_CLANG) -target bpf to $@
+src/autodep/ebpf.bpf.i : src/autodep/ebpf.bpf.c
+	@echo $(EBPF_CLANG) -E -target bpf to $@
 	@$(EBPF_CLANG) -Werror -DTARGET_ARCH_$$(uname -m) -iquote . -iquote src/autodep $(EBPF_INC) -E -o $@ $<
+#
 src/autodep/ebpf.skel.h : src/autodep/ebpf.bpf.o
 	@echo generate skeleton to $@
 	@$(BPFTOOL) gen skeleton $< name ebpf >$@
+#
 LMAKE_DBG_FILES += _bin/lmake_ebpfd
 _bin/lmake_ebpfd : src/version.o src/autodep/ebpf_client.o src/autodep/ebpf_daemon.o
 	@mkdir -p $(@D)
@@ -576,19 +587,21 @@ src/lmake_server/backends/slurm_api-%.cc : ext/slurm/%/META
 # 32-bit syscalls
 #
 
-ifeq ($(HAS_32),)
-world_32.h :
-	@echo empty $@
-	@>$@
-else
+ifneq ($(HAS_32),)
 world_32.h :
 	@echo generate $@
-	@# for sys/user.h, we generate structs with -m32 but we are going to use in 64-bit world, and these struct contain long int which are not size independent
-	@{ \
-		echo '#include <syscall.h>'  | $(COMPILE) -E -dM -m32 -xc++ - | grep '#define  *__NR_' | sed 's: __NR_: SYS32_:' | sort ; \
-		echo 'namespace World32 {'                                                                                              ; \
-		echo '#include <sys/user.h>' | $(COMPILE) -E     -m32 -xc++ - | grep -v '^# *[0-9]' | sed 's:\<long  *int\>:int:'       ; \
-		echo '}'                                                                                                                ; \
+	@{	echo '#ifndef WORLD_32_H'                                                                                                     ; \
+		echo '#define WORLD_32_H'                                                                                                     ; \
+		echo '#include <syscall.h>' | $(COMPILE) -E -dM -m32 -xc++ - | grep '#define  *__NR_' | sed 's: __NR_: SYS32_:' | sort -n -k3 ; \
+		echo '#endif'                                                                                                                 ; \
+	} >$@
+np_world_32.hh :
+	@echo generate $@
+	@# we generate structs with -m32 but we are going to use them in 64-bit world, and these struct contain long int which are not size independent
+	@{	echo '#pragma once'                                                                                           ; \
+		echo 'namespace World32 {'                                                                                    ; \
+		echo '#include <sys/user.h>' | $(COMPILE) -E -m32 -xc++ - | grep -v '^# *[0-9]' | sed 's:\<long  *int\>:int:' ; \
+		echo '}'                                                                                                      ; \
 	} >$@
 endif
 
@@ -963,11 +976,13 @@ DOCKER : $(DOCKER_FILES:%/descr.py=%/root_stamp)
 %/docker_stamp : %/dockerfile
 	@echo build docker $(*F)
 	@mkdir -p $*/docker-empty
-	@$(SUDO) -p "docker build $(*F)" bash -c ' \
-			docker rm     $(*F)_container 2>/dev/null    \
-		;	docker build  -f $< -t $(*F) $*/docker-empty \
-		&&	docker create --name $(*F)_container $(*F)   \
-	'
+	@export lck=$(firstword $(subst -, ,$(*))).lck ; \
+	>$$lck                                         ; \
+	$(SUDO) -p "docker build $(*F)" bash -c "        \
+		docker rm $(*F)_container 2>/dev/null                   \
+	;	flock $$lck docker build -f $< -t $(*F) $*/docker-empty \
+	&&	docker create --name $(*F)_container $(*F)              \
+	"
 	@>$@
 
 %/root_stamp : %/docker_stamp docker/gen_root

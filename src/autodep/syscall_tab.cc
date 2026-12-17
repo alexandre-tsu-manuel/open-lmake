@@ -9,13 +9,15 @@
 	#include <linux/openat2.h>
 #endif
 
-#include "world_32.h"
-
 #include "non_portable.hh"
 
 #include "record.hh"
 
 #include "syscall_tab.hh"
+
+#if HAS_32
+	#include "world_32.h"
+#endif
 
 [[maybe_unused]] static void _peek( Fd proc_mem , char* dst , uint64_t src , size_t sz ) {
 	if (!proc_mem) { ::memcpy( dst , reinterpret_cast<const char*>(src) , sz ) ; return ; }

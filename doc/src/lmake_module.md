@@ -88,7 +88,7 @@ and if a process is launched shortly after (typically by calling `subprocess.run
 it may be that said process does not see the signal.
 This is due to a race condition in I(python) when said process is just starting.
 
-This may be annoying if said process was supposed to do some clean up or if it is very long.
+This may be annoying if said process was supposed to do some cleanup or if it is very long.
 The solution in this case is to pass `sync=True`.
 This has a small cost in the general case where deps are actually up-to-date, but provides a reliable way to kill the job as `check_deps` will still be running when the signal fires up.
 

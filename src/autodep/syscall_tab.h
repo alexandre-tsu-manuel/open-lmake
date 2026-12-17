@@ -8,6 +8,12 @@
 #ifndef SYSCALL_TAB_H
 #define SYSCALL_TAB_H
 
+#include "sys_config.h"
+
+#if HAS_32
+	#include "world_32.h"
+#endif
+
 // -1 means arg not present (for nofollow, it means info is in arg flags)
 //  X( name              , kind      ,dfd1,path1,dfd2,path2,mode,flags,mask, no_follow             )
 #define EBPF_TRACKED_SYSCALLS(X) \

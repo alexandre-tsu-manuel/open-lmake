@@ -34,6 +34,7 @@ __pycache__
 #auto-configuration
 /sys_config.*
 /sys_config_env
+/np_world_32.hh
 /world_32.h
 /version.checked
 /src/version.cc.stamp
@@ -97,6 +98,7 @@ gcov/
 /docker/*/root_stamp
 /docker/*/qemu_img*
 /docker/*/launch_qemu
+/docker/*.lck
 
 # debian
 /open-lmake_*

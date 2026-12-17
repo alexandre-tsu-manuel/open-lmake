@@ -1047,7 +1047,7 @@ struct JobEndRpcReq : JobRpcReq {
 	}
 	void chk(bool for_cache=false) const ;
 	// services
-	void cache_cleanup() ;                        // clean up info before uploading to cache
+	void cache_cleanup() ;                        // clean info up before uploading to cache
 	// data
 	// START_OF_VERSIONING REPO CACHE
 	in_addr_t                cache_addr    = 0  ; // report back used address

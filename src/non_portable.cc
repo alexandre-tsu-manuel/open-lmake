@@ -6,9 +6,11 @@
 #include <sys/ptrace.h>
 #include <sys/user.h>
 
-#include "world_32.h"
-
 #include "utils.hh"
+
+#if HAS_32
+	#include "np_world_32.hh"
+#endif
 
 #include "non_portable.hh"
 

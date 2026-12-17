@@ -60,7 +60,6 @@
 #include <unordered_map>
 #include <vector>
 
-#include "sys_config.h"
 #include "src/version.hh"
 
 #include "syscall_tab.h"
@@ -247,9 +246,14 @@ static constexpr ::array<::array<EbpfScEntry,NSyscalls>,1+HAS_32> Syscalls = [](
 static void _ebpf_init(struct ebpf* skel) {
 	_raise_limits() ;
 	// syscall table
-	for( uint32_t is_32=0 ; is_32<1+HAS_32 ; is_32++ )
+	for( uint32_t is_32=0 ; is_32<1+HAS_32 ; is_32++ ) {
 		for( uint32_t nr=0 ; nr<NSyscalls ; nr++ )
 			skel->rodata->Syscalls[is_32][nr] = Syscalls[is_32][nr] ;
+	}
+	skel->rodata->NrSymlinkat[false/*is_32*/] = SYS_symlinkat ;
+	#if HAS_32
+		skel->rodata->NrSymlinkat[true/*is_32*/] = SYS32_symlinkat ;
+	#endif
 	// mrkr
 	skel->rodata->Version = Version::Ebpf ;
 }
@@ -502,8 +506,8 @@ int main( int argc , char* argv[] ) {
 		log("listening on %s",master_sock_c) ;
 		start.started() ;
 		if (_g_for_lmake) {
-			::printf("1\n")  ;                                                                                                               // report we are up and running
-			::fclose(stdout) ;                                                                                                               // .
+			::printf("1\n")  ;                                       // report we are up and running
+			::fclose(stdout) ;                                       // .
 		}
 		//
 		int                      ep_fd            = ::epoll_create1(EPOLL_CLOEXEC) ; if (ep_fd<0) throw "cannot create epoll fd"s ;
@@ -518,13 +522,17 @@ int main( int argc , char* argv[] ) {
 		}
 		events.push_back({}) ;
 		for(;;) {
-			int               n_events = ::epoll_wait( ep_fd , events.data() , events.size() , 2'000 ) ; if ( n_events<0) throw "cannot wait epoll fd"s ;
-			struct ::timespec now_ts   ;                                                                 ::clock_gettime( CLOCK_MONOTONIC , &now_ts ) ;
+			int n_events = ::epoll_wait( ep_fd , events.data() , events.size() , 2'000 ) ;
+			if (n_events<0) {
+				if (errno==EINTR) continue ;                         // XXX : this should not be necessary (seems to be linked to ring_fd being closed in IoUring::IoUring with !activate)
+				throw "cannot wait epoll fd : "s+::strerror(errno) ;
+			}
+			struct ::timespec now_ts ; ::clock_gettime( CLOCK_MONOTONIC , &now_ts ) ;
 			now_ms = now_ts.tv_sec*1'000 + now_ts.tv_nsec/1'000'000 ;
 			if (n_events) {
 				last_event_ms    = now_ms ;
 				wait_first_event = false  ;
-			} else {                                                                                                                         // timeout has expired
+			} else {                                                                                    // timeout has expired
 				if ( !wait_first_event && _g_for_lmake && now_ms-last_event_ms>LmakeTimeoutMs ) break ;
 			}
 			Job::s_refresh(now_ms) ;
@@ -775,11 +783,11 @@ void self_test() {
 		::mkdir                 ( dir_name.c_str() , 0777 ) ;
 		RingBufBase::s_add_root( {.root_id=EBPF_ROOT_ID_REPO,.is_overlay=false,.has_sub=false} , dir_name , true/*add_uphill*/ ) ;
 		//
-		if ( pid_t child=fork() ; !child ) {                                            // in child
+		if ( pid_t child=fork() ; !child ) {                                               // in child
 			try                       { tracee(dir_name) ;                            }
 			catch (::string const& e) { log("from tracee : %s",e.c_str()) ; exit(1) ; }
 			::exit(0) ;
-		} else {                                                                        // in parent
+		} else {                                                                           // in parent
 			if (child<0) throw "cannot spawn tracee"s ;
 			//
 			int           fd    = ::epoll_create1(EPOLL_CLOEXEC)                                 ;
@@ -787,7 +795,9 @@ void self_test() {
 			int           rc    = ::epoll_ctl( fd , EPOLL_CTL_ADD , ring_buf.epoll_fd , &event ) ; if (rc!=0) throw "cannot epoll"s ;
 			//
 			for (;;) {
-				::epoll_wait( fd , &event , 1/*maxevents*/ , -1/*timeout*/ ) ;
+				int cnt = ::epoll_wait( fd , &event , 1/*maxevents*/ , 2000/*timeout*/ ) ; // normally takes ~20ms
+				if (cnt< 0            ) throw "cannot epoll : "s+::strerror(errno) ;
+				if (cnt==0            ) throw "timeout"s                           ;
 				if (ring_buf.consume()) break ;
 			}
 			::waitpid( child , nullptr/*wstatus*/ , 0/*options*/ ) ;

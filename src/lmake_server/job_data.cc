@@ -1031,7 +1031,7 @@ namespace Engine {
 		}
 		AcFd ( manifest_filename , {O_WRONLY|O_CREAT|O_TRUNC} ).write( manifest ) ;
 		//
-		if (codec_dir_exists) unlnk( new_codes_bck_dir_s , {.dir_ok=true,.sync_guard=&sync_guard} ) ; // cleanup once everything went smooth so as to retry in case of crash
+		if (codec_dir_exists) unlnk( new_codes_bck_dir_s , {.dir_ok=true,.sync_guard=&sync_guard} ) ; // clean up once everything went smooth so as to retry in case of crash
 		//
 		touch( codec_dir_s+"stamp" , file_fi.date , {.sync_guard=&sync_guard} ) ;                     // mark update date to be used when encoding/decoding to ensure proper overwritten detection
 		//

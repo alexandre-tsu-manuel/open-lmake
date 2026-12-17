@@ -109,7 +109,7 @@ Atomic<Channels> Trace::s_channels     = DfltChannels ; // by default, trace def
 				::memcpy( _s_data+_s_pos , buf_view.data() , buf_view.size() ) ;
 			#else
 				if (new_pos>_s_sz) {
-					_s_fd.write( ::string(_s_sz-_s_pos,0/*ch*/) ) ; // cleanup end of trace ring buffer
+					_s_fd.write( ::string(_s_sz-_s_pos,0/*ch*/) ) ; // clean up end of trace ring buffer
 					::lseek( _s_fd , 0/*offset*/ , SEEK_SET ) ;
 					reset() ;
 				}

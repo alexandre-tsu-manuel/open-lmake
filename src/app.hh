@@ -8,7 +8,6 @@
 #include "disk.hh"
 #include "trace.hh"
 #include "version.hh"
-#include "sys_config.h"
 
 extern StaticUniqPtr<::string> g_startup_dir_s ; // relative to g_repo_root_s, includes final /,  dir from which command was launched
 extern StaticUniqPtr<::string> g_repo_root_s   ; // absolute                 , root of repository

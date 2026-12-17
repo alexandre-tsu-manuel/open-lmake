@@ -71,7 +71,7 @@ using DepDepth = uint16_t ;
 // can be tailored to fit neeeds
 using Tokens1 = uint8_t ; // store number of tokens-1 (so tokens can go from 1 to 256)
 
-// maximum number of rule generation before a Job/Node clean up is necessary
+// maximum number of rule generation before a Job/Node cleanup is necessary
 // can be tailored to fit neeeds
 using MatchGen = uint8_t ;
 

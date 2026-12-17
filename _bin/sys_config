@@ -44,18 +44,58 @@ cd       $TRIAL_DIR
 # CXX configuration
 #
 
-CXX=${CXX:-g++}
+if [ "$CXX" ] ; then
+	ok=
+	case $CXX in
+		*/*++*/*)      ;;
+		*/*++*  ) ok=1 ;;
+		*/*     )      ;;
+		*++*)
+			cxx=$(type -p $CXX)
+			[ "$cxx" ] || { echo \$CXX=$CXX not found >>$ERR_FILE ; exit 1 ; }
+			CXX=$cxx
+			ok=1
+		;;
+	esac
+	[ "$ok" ] || {
+		echo "\$CXX=$CXX cannot be recognized as a c++ compiler, please use one such as g++, clang++ or c++" >>$ERR_FILE
+		exit 1
+	}
+	cxx_candidates=$CXX
+	CXX=
+else
+	for flavor in 'g\+\+' clang ; do
+		cxx_candidates="$cxx_candidates $(find $(echo $PATH|sed 's/:/ /g') -maxdepth 1 -regex '.*/'$flavor'\(-[0-9]+\)?' | sort -V | tail -n 1)"
+	done
+fi
+msg=
+for cxx_candidate in $cxx_candidates ; do
+	CXX_VERSION=$($cxx_candidate -dumpversion)        # outputs either major version or full version
+	CXX_VERSION=${CXX_VERSION%%.*}                    # strip minor if present
+	[ "$CXX_VERSION" ] || {
+		[ ! "$msg" ] || msg="$msg and"
+		msg="$msg cannot get version of $cxx_candidate"
+		continue
+	}
+	case $($cxx_candidate --version | head -1) in
+		*clang*) min_version=14 ; CXX_FLAVOR=clang ;; # gcov requires gcc
+		*      ) min_version=11 ; CXX_FLAVOR=gcc   ;; # there is no easy marker that can be recognized for gcc
+	esac
+	[ "$CXX_VERSION" -ge $min_version ] || {
+		[ ! "$msg" ] || msg="$msg and"
+		msg="$msg $cxx_candidate version is $CXX_VERSION (min is $min_version)"
+		continue
+	}
+	CXX=$cxx_candidate
+	break
+done
+[ "$CXX" ] || {
+	if [ "$msg" ] ; then echo "cannot find an adequate c++ compiler :$msg" >>$ERR_FILE
+	else                 echo "cannot find a c++ compiler"                 >>$ERR_FILE
+	fi
+	exit 1
+}
 
-case "$(basename $CXX)" in
-	*++*  ) ;;
-	cc*   ) echo "\$CXX=$CXX must be a native C++ one, such as c++${CXX#cc}"                                     >>$ERR_FILE ; exit 1 ;;
-	clang*) echo "\$CXX=$CXX must be a native C++ one, such as clang++${CXX#clang}"                              >>$ERR_FILE ; exit 1 ;;
-	gcc*  ) echo "\$CXX=$CXX must be a native C++ one, such as g++${CXX#gcc}"                                    >>$ERR_FILE ; exit 1 ;;
-	*     ) echo "\$CXX=$CXX cannot be recognized as a c++ compiler, please use one such as g++, clang++ or c++" >>$ERR_FILE ; exit 1 ;;
-esac
-
-CXX=$(type -p $CXX)
-[ "$CXX" ] || { echo $CXX not found >>$ERR_FILE ; exit 1 ; }
 cxx_dir=$(dirname $CXX)
 
 cc() { PATH=$cxx_dir:$PATH $CXX "$@" ; }
@@ -73,8 +113,8 @@ CXX_VERSION=$(cc -dumpversion)                                                  
 CXX_VERSION=${CXX_VERSION%%.*}                                                                               # strip minor if present
 [ "$CXX_VERSION" ] || { echo cannot determine version of $CXX "($CXX_FLAVOR style)" >>$ERR_FILE ; exit 1 ; }
 case $CXX_FLAVOR in
-	clang) [[ $CXX_VERSION -ge 14 ]] || { echo $CXX version $CXX_VERSION must be at least 14 >>$ERR_FILE ; exit 1 ; } ;;
-	gcc  ) [[ $CXX_VERSION -ge 11 ]] || { echo $CXX version $CXX_VERSION must be at least 11 >>$ERR_FILE ; exit 1 ; } ;;
+	clang) [ "$CXX_VERSION" -ge 14 ] || { echo $CXX version $CXX_VERSION must be at least 14 >>$ERR_FILE ; exit 1 ; } ;;
+	gcc  ) [ "$CXX_VERSION" -ge 11 ] || { echo $CXX version $CXX_VERSION must be at least 11 >>$ERR_FILE ; exit 1 ; } ;;
 esac
 
 if   cc -o /dev/null -xc++ -std=c++26 - <<< 'int main() {}' ; then CXX_STD=c++26
@@ -559,18 +599,25 @@ HAS_SECCOMP=$(ok cc -c -o /dev/null -xc has_seccomp.c )
 # EBPF (HAS_EBPF+EBPF_CLANG+EBPF_INC)
 #
 gather_ebpf_info() {
-	EBPF_CLANG=${EBPF_CLANG:-clang}
-	case "$(basename $EBPF_CLANG)" in
-		clang* ) ;;
-		*      ) echo "\$EBPF_CLANG=$EBPF_CLANG cannot be recognized as a clang compiler" >>$SUM_FILE ; return 1 ;;
-	esac
-	ebpf_clang=$( type -p $EBPF_CLANG || : )
-	[ "$ebpf_clang" ] || { echo $EBPF_CLANG not found >>$SUM_FILE ; return 1 ; }
-	EBPF_CLANG=$ebpf_clang
-	EBPF_CLANG_VERSION=$($EBPF_CLANG -dumpversion) # outputs either major version or full version, depending on flavors and versions
+	if [ "$EBPF_CLANG" ] ; then
+		case $EBPF_CLANG in
+			*/clang*) ;;
+			*/*     ) echo "\$EBPF_CLANG=$EBPF_CLANG cannot be recognized as a clang c compiler" >>$ERR_FILE ; exit 1 ;;
+			clang*)
+				ebpf_clang=$(type -p $EBPF_CLANG)
+				[ "$ebpf_clang" ] || { echo $EBPF_CLANG not found >>$ERR_FILE ; return 1 ; }
+				EBPF_CLANG=$ebpf_clang
+			;;
+			*) echo "\$EBPF_CLANG=$EBPF_CLANG cannot be recognized as a clang c compiler" >>$ERR_FILE ; exit 1 ;;
+		esac
+	else
+		EBPF_CLANG=$(find $(echo $PATH|sed 's/:/ /g') -maxdepth 1 -regex '.*/clang\(-[0-9]+\)?' | sort -V | tail -n 1) # find best clang c compiler
+		[ "$EBPF_CLANG" ] || { echo cannot find a clang c compiler for ebpf>>$SUM_FILE ; return 1 ; }
+	fi
+	EBPF_CLANG_VERSION=$($EBPF_CLANG -dumpversion)                                                                     # outputs either major version or full version, depending on flavors and versions
 	EBPF_CLANG_VERSION=${EBPF_CLANG_VERSION%%.*}                                                                                      # strip minor if present
 	[ "$EBPF_CLANG_VERSION" ]        || { echo cannot determine version of $EBPF_CLANG                     >>$SUM_FILE ; return 1 ; }
-	[[ $EBPF_CLANG_VERSION -ge 20 ]] || { echo $EBPF_CLANG version $EBPF_CLANG_VERSION must be at least 20 >>$SUM_FILE ; return 1 ; }
+	[ "$EBPF_CLANG_VERSION" -ge 20 ] || { echo $EBPF_CLANG version $EBPF_CLANG_VERSION must be at least 20 >>$SUM_FILE ; return 1 ; }
 
 	ebpf_inc_dir=$($EBPF_CLANG -E -v -xc - </dev/null 2>&1 | grep '^ /usr/include/' | sed 's: ::') # asm/types.h lies in the multi-arch dir, which is not searched when targeting bpf
 	[ "$ebpf_inc_dir" ] && EBPF_INC=-I$ebpf_inc_dir
@@ -776,7 +823,8 @@ else
 	HAS_STACKTRACE=$has_stacktrace
 fi
 cat >$H_FILE <<-EOF
-	#pragma once
+	#ifndef SYS_CONFIG_H
+	#define SYS_CONFIG_H
 	//
 	#define ADDR2LINE                   "$ADDR2LINE"
 	#define HAS_32                      $HAS_32
@@ -813,6 +861,8 @@ cat >$H_FILE <<-EOF
 	#define STD_LIBRARY_PATH_32         "$STD_LIBRARY_PATH_32"
 	#define STD_PATH                    "$STD_PATH"
 	#define USE_LIBC_START_MAIN         $USE_LIBC_START_MAIN
+	//
+	#endif
 EOF
 
 >$PY_FILE

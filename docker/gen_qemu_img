@@ -25,8 +25,8 @@ chmod -R +w $img-patches 2>/dev/null || : ; rm -rf $img-patches
 ln -f -s $pwd/$kernel_path $img-vmlinuz
 ln -f -s $pwd/$initrd_path $img-initrd.img
 
-mkdir -p $patches/usr/sbin
-cat >$patches/usr/sbin/init.sh <<-EOF
+mkdir -p $img-patches/usr/sbin
+cat >$img-patches/usr/sbin/init.sh <<-EOF
 	#!/bin/sh
 	mkdir  -p /proc                 ;  mountpoint -q /proc               || mount -t proc     proc     /proc
 	mkdir  -p /sys                  ;  mountpoint -q /sys                || mount -t sysfs    sysfs    /sys
@@ -45,24 +45,38 @@ cat >$patches/usr/sbin/init.sh <<-EOF
 	else                        exec           tini -- /sbin/runuser -u $user -- $shell -l # controlling terminal already there, creating a session would lead to an error
 	fi
 EOF
-chmod +x $patches/usr/sbin/init.sh
+chmod +x $img-patches/usr/sbin/init.sh
 
-mkdir -p $patches/etc
-echo            $name-qemu  >$patches/etc/hostname
-echo "127.0.0.1 $name-qemu" >$patches/etc/hosts
+mkdir -p $img-patches/etc
+echo            $name-qemu  >$img-patches/etc/hostname
+echo "127.0.0.1 $name-qemu" >$img-patches/etc/hosts
 
-mkdir -p $patches$ppwd
-git clone . $patches$pwd
-git diff --cached --binary | git -C $patches$pwd apply --allow-empty --index
-git diff          --binary | git -C $patches$pwd apply --allow-empty
+mkdir -p $img-patches$ppwd
+git clone . $img-patches$pwd
+git diff --cached --binary | git -C $img-patches$pwd apply --allow-empty --index
+git diff          --binary | git -C $img-patches$pwd apply --allow-empty
 
-mkdir -p $patches/$home
+mkdir -p $img-patches/$home
 (	cd $home
 	for f in .profile .bashrc .dircolors .vimrc .vim/after ; do
-		[ -e $f ] && { mkdir -p  $(dirname $pwd/$patches$home/$f) ; cp -a $f $pwd/$patches$home/$f ; }
+		[ -e $f ] && { mkdir -p  $(dirname $pwd/$img-patches$home/$f) ; cp -a $f $pwd/$img-patches$home/$f ; }
 	done
 )
 
-rm -f $img-root.qcow2
-virt-make-fs --format=qcow2 --type=ext4 --size=+8G $root $img-root.qcow2
-tar c -C $patches . | virt-tar-in -a $img-root.qcow2 - /
+# clean up if previous runs was interrupted
+chmod -R u+w $img-stage 2>/dev/null || :
+rm -rf $img-stage $img-root.raw $img-root.qcow2
+
+# fakeroot -u gives the necessary rights while keeping actual owners
+if fakeroot -u bash -e -o pipefail -c "
+	chown -R root:root $img-patches/usr $img-patches/etc                           # actually fake as we are in fakeroot
+	cp -a -T $root        $img-stage
+	cp -a -T $img-patches $img-stage
+	PATH=/usr/sbin:/sbin:$PATH mke2fs -q -F -t ext4 -d $img-stage $img-root.raw 8G # mke2fs may not be in user path
+	qemu-img convert -O qcow2 $img-root.raw $img-root.qcow2
+"
+then
+	# cleanup
+	chmod -R u+w $img-stage 2>/dev/null || :
+	#rm -rf $img-stage $img-root.raw
+fi

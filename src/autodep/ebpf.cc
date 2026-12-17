@@ -15,10 +15,6 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 
-#if HAS_32
-	#include "world_32.h"
-#endif
-
 #include "app.hh"
 #include "disk.hh"
 #include "process.hh"
@@ -220,7 +216,7 @@ public :
 
 void AutodepEbpf::Consumer::handle_event( ThreadCtx const& ctx , EbpfEventHdr const& hdr , ::string const& path ) {
 	SWEAR( hdr.kind>=EBPF_HAS_DATA , hdr.kind ) ;
-	throw_if( hdr.kind==EBPF_PANIC , path ) ;
+	SWEAR( hdr.kind!=EBPF_PANIC               ) ;
 	rp.tid = ctx.tid ;
 	if (hdr.kind>=EBPF_2) {
 		FileDigest fd_src { self , hdr         , path         , false/*is_dst*/ } ;
