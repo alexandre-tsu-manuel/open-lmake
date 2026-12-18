@@ -757,8 +757,8 @@ Consumer tracee(::string dir_name={}) {
 		if (work) uring.submit( IORING_OP_UNLINKAT  , dfd,"g3"                                                                                     ) ; else res.n_solved += 1 ;
 		if (work) uring.submit( IORING_OP_OPENAT    , dfd,"io_uring_done" , 0           , 0                             , O_WRONLY|O_CREAT|O_TRUNC ) ; else res.n_solved += 1 ;
 		// XXX : fix xattr in io_uring
-		//if (work) uring.submit( IORING_OP_SETXATTR , AT_FDCWD,"user.name" , sizeof(v) , v , 0  , abs_g_c ) ; else res.n_solved += 1 ;
-		//if (work) uring.submit( IORING_OP_GETXATTR , AT_FDCWD,"user.name" , sizeof(v) , v , -1 , abs_g_c ) ; else res.n_solved += 1 ;
+		if (work) uring.submit( IORING_OP_SETXATTR , AT_FDCWD,"user.name" , sizeof(v) , v , 0  , abs_g_c ) ; else res.n_solved += 1 ;
+		if (work) uring.submit( IORING_OP_GETXATTR , AT_FDCWD,"user.name" , sizeof(v) , v , -1 , abs_g_c ) ; else res.n_solved += 1 ;
 		//
 		if (work) uring.flush() ;
 		if (work) ::syscall( SYS_newfstatat , dfd,"io_uring_done" , &st , 0 ) ; else res.n_solved += 1 ;
