@@ -38,7 +38,7 @@ debian = (
 
 cmds = (
 	'''
-		apt-get update --fix-missing       \\
+		apt-get update                     \\
 	&&	apt-get install -y build-essential
 	'''
 ,	f"apt-get install -y {' '.join(compulsory)}"

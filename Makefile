@@ -414,7 +414,7 @@ src/version.cc.stamp : _bin/version version.src src/version.hh version.checked M
 src/version.cc : src/version.cc.stamp ;
 
 _lib/version.py : _bin/version src/version.hh src/version.cc sys_config.py
-	@echo convert version to py to $@
+	@echo convert version to $@
 	@LD_LIBRARY_PATH=$(PY_LIB_DIR) PYTHON=$(PYTHON) PYTHONPATH= ./$< cc_to_py src/version.hh src/version.cc > $@
 	@echo '#'                                                                                               >>$@
 	@cat sys_config.py                                                                                      >>$@

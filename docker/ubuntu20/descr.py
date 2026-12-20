@@ -27,7 +27,7 @@ ancillary = (
 
 cmds = (
 	'''
-		apt-get update --fix-missing                  \\
+		apt-get update                                \\
 	&&	apt-get install -y software-properties-common \\
 	&&	apt-get install -y build-essential
 	'''

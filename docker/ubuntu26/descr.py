@@ -30,6 +30,7 @@ qemu = (
 ,	'linux-tools-generic'
 ,	'sudo'
 ,	'tini'
+,	'xterm'
 )
 
 debian = (
@@ -47,7 +48,7 @@ ancillary = (
 # tiny-initramfs (loaded from linux-* package) does not handle compression properly, replace it with initramfs-tools
 cmds = (
 	'''
-		apt-get update --fix-missing       \\
+		apt-get update                     \\
 	&&	apt-get install -y build-essential
 	'''
 ,	f"apt-get install -y {' '.join(compulsory)}"

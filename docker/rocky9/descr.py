@@ -29,6 +29,7 @@ qemu = (
 ,	'passwd'
 ,	'sudo'
 ,	'tini'
+,	'xterm'
 )
 
 ancillary = (

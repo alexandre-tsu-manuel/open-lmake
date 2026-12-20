@@ -17,5 +17,6 @@ qemu-system-x86_64 \
 	-kernel     $img-vmlinuz                                            \
 	-initrd     $img-initrd.img                                         \
 	-append     "root=/dev/vda rw console=ttyS0 init=/usr/sbin/init.sh" \
+	-snapshot                                                           \
 	-drive      file=$img-root.qcow2,if=virtio                          \
 	-nographic

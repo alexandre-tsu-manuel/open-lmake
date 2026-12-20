@@ -41,8 +41,8 @@ cat >$img-patches/usr/sbin/init.sh <<-EOF
 	cd $home
 	export TERM=$TERM
 	ctl_tty=\$(awk '{print \$7}' /proc/self/stat)
-	if [ \$ctl_tty = 0 ] ; then exec setsid -c tini -- /sbin/runuser -u $user -- $shell -l # no controlling terminal, create one
-	else                        exec           tini -- /sbin/runuser -u $user -- $shell -l # controlling terminal already there, creating a session would lead to an error
+	if [ \$ctl_tty = 0 ] ; then exec setsid -c tini -- /sbin/runuser -u $user -- bash -c 'resize ; exec $shell -l' # no controlling terminal, create one
+	else                        exec           tini -- /sbin/runuser -u $user -- bash -c 'resize ; exec $shell -l' # controlling terminal already there, creating a session would lead to an error
 	fi
 EOF
 chmod +x $img-patches/usr/sbin/init.sh

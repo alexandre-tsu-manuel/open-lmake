@@ -129,7 +129,8 @@ static int _get_log_fd() {
 		if (_g_for_test) {
 			s_log_fd = 2 ;
 		} else {
-			s_log_fd = ::open( EbpfDaemon::get_file_name("log").c_str() , O_WRONLY|O_APPEND|O_CREAT , 0020/*mode*/ ) ;
+			::string log_name = "/var/log/open-lmake-"s +::to_string(Version::Ebpf)+".log" ;
+			s_log_fd = ::open( log_name.c_str() , O_WRONLY|O_APPEND|O_CREAT , 0644/*mode*/ ) ;
 			if (s_log_fd<0) {
 				::fprintf(stderr,"cannot open log file : %s\n",::strerror(errno)) ;
 				::exit(2) ;
@@ -148,10 +149,10 @@ void vlog( bool with_errno , bool with_nl , const char* fmt , va_list ap ) {
 	char    buf  [N ] ;
 	size_t  i         = 0     ;
 	//
-	/**/              i += ::snprintf ( buf+i , N-i , "lmake_ebpfd %s.%03d : ",now_s,int(now_tv.tv_usec/1000) ) ; if (i>=N) return ;
-	/**/              i += ::vsnprintf( buf+i , N-i , fmt                     ,ap                             ) ; if (i>=N) return ;
-	if (with_errno) { i += ::snprintf ( buf+i , N-i , " : %s"                 ,::strerror(en)                 ) ; if (i>=N) return ; }
-	if (with_nl   ) { i += ::snprintf ( buf+i , N-i , "\n"                                                    ) ; if (i>=N) return ; }
+	/**/              i += ::snprintf ( buf+i , N-i , "%s.%03d : ",now_s,int(now_tv.tv_usec/1000) ) ; if (i>=N) return ;
+	/**/              i += ::vsnprintf( buf+i , N-i , fmt         ,ap                             ) ; if (i>=N) return ;
+	if (with_errno) { i += ::snprintf ( buf+i , N-i , " : %s"     ,::strerror(en)                 ) ; if (i>=N) return ; }
+	if (with_nl   ) { i += ::snprintf ( buf+i , N-i , "\n"                                        ) ; if (i>=N) return ; }
 	ssize_t cnt = ::write( _get_log_fd() , buf , i ) ; (void)cnt ;
 }
 
