@@ -43,10 +43,18 @@ Variable values actually used in `Lmakefile.py` are considered as deps for this 
 ### `version`
 
 This variable holds the native version of open-lmake.
-It is a tuple formed with a `str` (the major version) and a `int` (the minor version).
+It is a dict formed with:
 
-Upon new releases of open-lmake, the major version is a tag of the form YY.MM providing the year and month of publication if it is not backward compatible.
-Else the minor version is increased if the interface is modified (i.e. new features are supported).
+- `major` : the major verison of the server
+- `tag`   : the minor version of the server
+- `cache` : the version of the cache (open-lmake can communicate with a cache as long as versions match)
+- `codec` : the version of the codec (open-lmake can address shared codec dirs as long as versions match)
+- `ebpf`  : if compiled in, the version of the ebpf daemon open-lmake will communicate with (one ebpf exists for each version)
+- `job`   : the version of the job baby-sitter (`job_exec`) (open-lmake can communicate with remote job execution as long as versions match)
+- `repo`  : the version of the repo book-keeping (open-lmake can handle a pre-existing repo as long as version match)
+
+Upon new releases of open-lmake, the major version is of the form YY.MM providing the year and month of publication if it is not backward compatible.
+Else the minor version is increased at each release.
 Hence, the check is that major versions must match equal and the actual minor version must be at least the expected minor version.
 
 ### `class pdict`

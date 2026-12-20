@@ -17,6 +17,11 @@ import sys     as _sys
 # provide minimal support in pure python
 # XXX! : for now, it is best effort (e.g. $LMAKE_AUTODEP_ENV is not fully resistant to pathalogical cases), provide support for get_autodep() and set_autodep()
 
+version = {
+	"major" : '$VERSION' # substitued at build time
+,	"tag"   : $TAG       # .
+}
+
 import subprocess as _sp
 def _run( cmd_line , input=None ) :
 	return _sp.check_output(cmd_line,universal_newlines=True,input=input)

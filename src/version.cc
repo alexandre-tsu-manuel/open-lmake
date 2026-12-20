@@ -4,7 +4,7 @@ namespace Version {
 	uint64_t    constexpr Codec = 3       ; // 14f6466440812eb056085e97f4b8bcb7
 	uint64_t    constexpr Repo  = 73      ; // e45d7a0cc9c03763e5e1f2f7b7e006fd
 	uint64_t    constexpr Job   = 39      ; // afb483aeb5822d93e10926e1cb0634aa
-	uint64_t    constexpr Ebpf  = 3       ; // 7320674b1afc05f2337fe5f968a6017a
+	uint64_t    constexpr Ebpf  = 4       ; // e39513fee1006ea1af124a5d0e81f521
 	const char* const     Major = "26.12" ;
 	uint64_t    constexpr Tag   = 0       ;
 }
@@ -3132,13 +3132,14 @@ namespace Version {
 //	// END_OF_VERSIONING
 
 // *******************************************
-// * Ebpf : 7320674b1afc05f2337fe5f968a6017a *
+// * Ebpf : e39513fee1006ea1af124a5d0e81f521 *
 // *******************************************
 //
 //// START_OF_VERSIONING EBPF
-//	typedef uint16_t EbpfJobId  ;
-//	typedef uint16_t EbpfRootId ;
-//	typedef uint16_t EbpfFlags  ;
+//	typedef uint16_t EbpfJobId      ;
+//	typedef uint16_t EbpfRootId     ;
+//	typedef uint16_t EbpfFlags      ;
+//	typedef uint8_t  EbpfMagicFlags ;
 //	// END_OF_VERSIONING
 //	// START_OF_VERSIONING EBPF
 //	#define EBPF_MAGIC_FD -200
@@ -3172,10 +3173,14 @@ namespace Version {
 //	} EbpfRootInfo ;
 //	// END_OF_VERSIONING
 //	// START_OF_VERSIONING EBPF
+//	typedef enum {
+//		EBPF_MAGIC_F_READDIR_OK   = 1<<0
+//	,	EBPF_MAGIC_F_FORBIDDEN_OK = 1<<1
+//	} EbpfMagicFlag ;
 //	typedef struct {
-//		uint64_t   version    ;                  // ensure job_exec speaks to the right filter
-//		EbpfJobId  job_id     ;
-//		bool       readdir_ok ;
+//		uint64_t       version     ;             // ensure job_exec speaks to the right filter
+//		EbpfJobId      job_id      ;
+//		EbpfMagicFlags magic_flags ;
 //	} EbpfMagicReqRegister ;
 //	typedef struct {
 //		int          fd        ;
@@ -3253,8 +3258,9 @@ namespace Version {
 //	// END_OF_VERSIONING
 //	// START_OF_VERSIONING EBPF
 //	typedef struct {
-//		pid_t pid ;                              // pid in current namespace
-//		pid_t tid ;                              // tid in current namespace
+//		pid_t pid    ;                           // in current namespace
+//		pid_t tid    ;                           // .
+//		bool  kernel ;
 //	} EbpfEventHdrStart ;
 //	typedef struct {
 //		uint64_t stamp_ns ;

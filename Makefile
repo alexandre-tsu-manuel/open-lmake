@@ -514,7 +514,7 @@ src/autodep/vmlinux.h :
 	@echo generate $@
 	@$(BPFTOOL) btf dump file /sys/kernel/btf/vmlinux format c >$@
 #
-src/autodep/ebpf.bpf.o src/autodep/ebpf.bpf.i : src/autodep/ebpf_event.h src/autodep/vmlinux.h
+src/autodep/ebpf.bpf.o src/autodep/ebpf.bpf.i : src/autodep/ebpf_event.h src/autodep/vmlinux.h sys_config.h
 ifneq ($(HAS_32),)
     src/autodep/ebpf.bpf.o src/autodep/ebpf.bpf.i : world_32.h
 endif
@@ -836,8 +836,8 @@ bin/% :
 
 LMAKE_DBG_FILES += lib/clmake$(PY_EXT) $(if $(HAS_PY2_DYN),lib/clmake2.so)
 lib/clmake$(PY_EXT) lib/clmake2.so : SO_FLAGS = $(PY_LINK_FLAGS)
-lib/clmake$(PY_EXT)                : $(REMOTE_OBJS) src/py.o     src/autodep/job_support.o     src/autodep/clmake.o
-lib/clmake2.so                     : $(REMOTE_OBJS) src/py-py2.o src/autodep/job_support-py2.o src/autodep/clmake-py2.o
+lib/clmake$(PY_EXT)                : $(REMOTE_OBJS) src/py.o     src/version.o src/autodep/job_support.o     src/autodep/clmake.o
+lib/clmake2.so                     : $(REMOTE_OBJS) src/py-py2.o src/version.o src/autodep/job_support-py2.o src/autodep/clmake-py2.o
 
 lib/%.so :
 	@mkdir -p $(@D)

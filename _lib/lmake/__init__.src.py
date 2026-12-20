@@ -30,10 +30,9 @@ else :
 
 from .utils import *
 
-version = ('$VERSION',$TAG) # substituted at build time
-
 def check_version(major,minor=0) :
-	if major!=version[0] or minor>version[1] : raise RuntimeError('required version '+str((major,minor))+' is incompatible with native version '+str(version))
+	if major!=version["major"] or minor>version["tag"] :
+		raise RuntimeError('required version '+str((major,minor))+' is incompatible with native version '+str((version["major"],version["tag"])))
 
 def _maybe_lcl(file) :
 	'fast check for local files, avoiding disk access'

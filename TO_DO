@@ -20,8 +20,7 @@ items (also used in XXX comments) :
 * LACK (not implemented but necessary for lmake semantic)
 ****************************************************************************************************
 
-* kill remaining processes at end of job in ebpf
-* check copy_up in ebpf daemon
+* finalize ebpf io_uring faccessat
 ! before erasing a dir, check for phony targets, not only files on disk
 	- then dir markers for gcc include dirs could be phony, which is more elegant
 ? make ignore_error transitive

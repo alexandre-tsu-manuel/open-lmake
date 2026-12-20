@@ -8,6 +8,7 @@
 #include "disk.hh"
 #include "hash.hh"
 #include "time.hh"
+#include "version.hh"
 
 #include "env.hh"
 #include "job_support.hh"
@@ -411,11 +412,23 @@ static int _populate_mod(PyObject* py_mod) {
 		static constexpr size_t      NBes  = sizeof(Bes)/sizeof(Bes[0])    ;
 		Ptr<Tuple> py_bes { NBes } ; for( size_t i : iota(NBes) ) py_bes->set_item(i,*Ptr<Str>(Bes[i])) ;
 		//
+		Ptr<Dict> py_version { New } ;
+		py_version->set_item( "major" , *Ptr<Str>(Version::Major) ) ;
+		py_version->set_item( "tag"   , *Ptr<Int>(Version::Tag  ) ) ;
+		py_version->set_item( "cache" , *Ptr<Int>(Version::Cache) ) ;
+		py_version->set_item( "codec" , *Ptr<Int>(Version::Codec) ) ;
+		py_version->set_item( "job"   , *Ptr<Int>(Version::Job  ) ) ;
+		py_version->set_item( "repo"  , *Ptr<Int>(Version::Repo ) ) ;
+		#if HAS_EBPF
+			py_version->set_item( "ebpf" , *Ptr<Int>(Version::Ebpf) ) ;
+		#endif
+		//
 		//vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
+		mod->set_attr( "autodeps"      , *py_ads                                                                   ) ;
+		mod->set_attr( "backends"      , *py_bes                                                                   ) ;
 		mod->set_attr( "top_repo_root" , *Ptr<Str>(no_slash(_g_autodep_env.repo_root_s                          )) ) ;
 		mod->set_attr( "repo_root"     , *Ptr<Str>(no_slash(_g_autodep_env.repo_root_s+_g_autodep_env.sub_repo_s)) ) ;
-		mod->set_attr( "backends"      , *py_bes                                                                   ) ;
-		mod->set_attr( "autodeps"      , *py_ads                                                                   ) ;
+		mod->set_attr( "version"       , *py_version                                                               ) ;
 		//^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 		return 0 ;
 	} catch (::string const& e) {

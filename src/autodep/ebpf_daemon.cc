@@ -24,10 +24,12 @@
 #include <fcntl.h>
 #include <linux/io_uring.h>
 #include <linux/openat2.h>
+#include <sched.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/mman.h>
+#include <sys/mount.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -689,8 +691,15 @@ Consumer tracee(::string dir_name={}) {
 	char               v[]      = "value"            ;
 	//
 	// This sequence leaks some fd's but we do not care as we are in an isolated process that will die shortly
+	// XXX! : find a way to check fexit/security_inode_copy_up (difficult because we need to run in /run to be isolated and overlay is not supported on top of tmpfs)
+	// - create a namespace with ::unshare(CLONE_NEWNS)
+	// - make / private     with ::mount  ( nullptr   , "/"                          , nullptr   , MS_REC|MS_PRIVATE , nullptr                              )
+	// - create an overlay  with ::mount  ( "overlay" , (dir_name+"/merged").c_str() , "overlay" , 0                 , "upperdir=...,lowerdir=...,work=..." )
+	// - create a file in lower
+	// - open it WRONLY in merged
 	//
-	if (work) dfd = ::open( dir_name.c_str() , O_DIRECTORY ) ; else res.n_solved += 1 ;
+	if (work) { dfd = ::open( dir_name.c_str() , O_DIRECTORY ) ; if (dfd<0) throw "cannot create dir "s+dir_name +" : "+::strerror(errno) ; }
+	else        res.n_solved += 1 ;
 	//
 	if (work) ::syscall( SYS_creat             ,       abs_f_c , 0666                                       ) ; else res.n_solved   += 1 ;
 	if (work) ::syscall( SYS_access            ,       abs_f_c , X_OK                                       ) ; else res.n_solved   += 1 ;
@@ -756,16 +765,19 @@ Consumer tracee(::string dir_name={}) {
 		if (work) uring.submit( IORING_OP_RENAMEAT  , dfd,"g2"            , dfd         , "g3"                                                     ) ; else res.n_solved += 2 ;
 		if (work) uring.submit( IORING_OP_UNLINKAT  , dfd,"g3"                                                                                     ) ; else res.n_solved += 1 ;
 		if (work) uring.submit( IORING_OP_OPENAT    , dfd,"io_uring_done" , 0           , 0                             , O_WRONLY|O_CREAT|O_TRUNC ) ; else res.n_solved += 1 ;
-		// XXX : fix xattr in io_uring
-		if (work) uring.submit( IORING_OP_SETXATTR , AT_FDCWD,"user.name" , sizeof(v) , v , 0  , abs_g_c ) ; else res.n_solved += 1 ;
-		if (work) uring.submit( IORING_OP_GETXATTR , AT_FDCWD,"user.name" , sizeof(v) , v , -1 , abs_g_c ) ; else res.n_solved += 1 ;
+		#if HAS_IO_URING_ACCESS
+			if (work) uring.submit( IORING_OP_FACCESSAT2 , dfd,"g" , X_OK ) ; else res.n_solved += 1 ;
+		#endif
+		#if HAS_IO_URING_XATTR //!                                                            flags
+			if (work) uring.submit( IORING_OP_SETXATTR , AT_FDCWD,"user.name" , sizeof(v) , v , 0  , abs_g_c ) ; else res.n_solved += 1 ;
+			if (work) uring.submit( IORING_OP_GETXATTR , AT_FDCWD,"user.name" , sizeof(v) , v , -1 , abs_g_c ) ; else res.n_solved += 1 ;
+		#endif
 		//
 		if (work) uring.flush() ;
 		if (work) ::syscall( SYS_newfstatat , dfd,"io_uring_done" , &st , 0 ) ; else res.n_solved += 1 ;
 		if (work) io_uring_done = true ;
 	} catch (::string const&) {}                                                        // if io_uring is not supported, ignore
 	if ( work && io_uring_done && !S_ISREG(st.st_mode) ) throw "io_uring not flushed" ;
-	if ( work                                          ) ::close(dfd)  ;
 	//
 	return res ;
 }
@@ -774,10 +786,10 @@ void self_test() {
 	::string msg ;
 	log("running self-test") ;
 	try {
-		::string          dir_name    = get_file_name("test_dir")  ;
+		::string          dir_name    = get_file_name("test_dir")                              ;
 		Job               job         ;
-		int               ring_buf_fd = ::dup(job.ring_buf_fd)     ;
-		RingBuf<Consumer> ring_buf    { job.job_id , ring_buf_fd } ;
+		int               ring_buf_fd = ::dup(job.ring_buf_fd)                                 ;
+		RingBuf<Consumer> ring_buf    { job.job_id , ring_buf_fd , EBPF_MAGIC_F_FORBIDDEN_OK } ;
 		//
 		::filesystem::remove_all( dir_name                ) ;
 		::mkdir                 ( dir_name.c_str() , 0777 ) ;

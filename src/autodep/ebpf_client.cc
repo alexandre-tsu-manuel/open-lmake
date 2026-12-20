@@ -83,11 +83,11 @@ namespace EbpfDaemon {
 	void RingBufBase::init() {
 		if (_registered) return ;
 		EbpfMagicReq req ;
-		req.magic                = EBPF_MAGIC_VAL      ; // compulsery for req to be recognized
-		req.proc                 = EBPF_MAGIC_REGISTER ;
-		req.register_.version    = Version::Ebpf       ;
-		req.register_.job_id     = job_id              ;
-		req.register_.readdir_ok = readdir_ok          ;
+		req.magic                 = EBPF_MAGIC_VAL      ; // compulsery for req to be recognized
+		req.proc                  = EBPF_MAGIC_REGISTER ;
+		req.register_.version     = Version::Ebpf       ;
+		req.register_.job_id      = job_id              ;
+		req.register_.magic_flags = magic_flags         ;
 		_magic_req(req) ;
 		_registered = true ;
 	}

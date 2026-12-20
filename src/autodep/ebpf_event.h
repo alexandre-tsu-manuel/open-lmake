@@ -29,12 +29,13 @@
 #endif
 
 // START_OF_VERSIONING EBPF
-typedef uint16_t EbpfJobId  ;
-typedef uint16_t EbpfRootId ;
-typedef uint16_t EbpfFlags  ;
+typedef uint16_t EbpfJobId      ;
+typedef uint16_t EbpfRootId     ;
+typedef uint16_t EbpfFlags      ;
+typedef uint8_t  EbpfMagicFlags ;
 // END_OF_VERSIONING
 
-#define EBPF_RING_BUF_SZ     (1<<22)               // must be a power of 2 at least 4096
+#define EBPF_RING_BUF_SZ     (1<<20              ) // must be a power of 2 at least 4096
 #define EBPF_RING_BUF_MARGIN (EBPF_RING_BUF_SZ>>2) // stop jobs when available room is below margin, restart them available data is below margin
 
 #define EBPF_AT_FDCWD            -100
@@ -56,6 +57,7 @@ typedef uint16_t EbpfFlags  ;
 #define EBPF_RENAME_EXCHANGE       0x2
 #define EBPF_RENAME_NOREPLACE      0x1
 #define EBPF_SIGCONT               18
+#define EBPF_SIGKILL                9
 #define EBPF_SIGSTOP               19
 #define EBPF_STATX_MODE            0x2u
 #define EBPF_STATX_SIZE          0x200u
@@ -94,6 +96,7 @@ typedef uint16_t EbpfFlags  ;
 		static_assert( EBPF_RENAME_NOREPLACE == RENAME_NOREPLACE ) ;
 	#endif
 	static_assert( EBPF_SIGCONT == SIGCONT ) ;
+	static_assert( EBPF_SIGKILL == SIGKILL ) ;
 	static_assert( EBPF_SIGSTOP == SIGSTOP ) ;
 	#if defined(STATX_MODE) && defined(STATX_SIZ) && defined(STAX_TYPE)
 		static_assert( EBPF_STATX_MODE == STATX_MODE ) ;
@@ -130,6 +133,7 @@ typedef uint16_t EbpfFlags  ;
 	#define RENAME_EXCHANGE     EBPF_RENAME_EXCHANGE
 	#define RENAME_NOREPLACE    EBPF_RENAME_NOREPLACE
 	#define SIGCONT             EBPF_SIGCONT
+	#define SIGKILL             EBPF_SIGKILL
 	#define SIGSTOP             EBPF_SIGSTOP
 	#define STATX_MODE          EBPF_STATX_MODE
 	#define STATX_SIZE          EBPF_STATX_SIZE
@@ -232,10 +236,14 @@ typedef struct {
 // END_OF_VERSIONING
 
 // START_OF_VERSIONING EBPF
+typedef enum {
+	EBPF_MAGIC_F_READDIR_OK   = 1<<0
+,	EBPF_MAGIC_F_FORBIDDEN_OK = 1<<1
+} EbpfMagicFlag ;
 typedef struct {
-	uint64_t   version    ;                  // ensure job_exec speaks to the right filter
-	EbpfJobId  job_id     ;
-	bool       readdir_ok ;
+	uint64_t       version     ;             // ensure job_exec speaks to the right filter
+	EbpfJobId      job_id      ;
+	EbpfMagicFlags magic_flags ;
 } EbpfMagicReqRegister ;
 typedef struct {
 	int          fd        ;
@@ -317,8 +325,9 @@ typedef enum {
 
 // START_OF_VERSIONING EBPF
 typedef struct {
-	pid_t pid ;                              // pid in current namespace
-	pid_t tid ;                              // tid in current namespace
+	pid_t pid    ;                           // in current namespace
+	pid_t tid    ;                           // .
+	bool  kernel ;
 } EbpfEventHdrStart ;
 typedef struct {
 	uint64_t stamp_ns ;
@@ -351,11 +360,11 @@ static inline bool _open_do_write (int flags) { return !(flags&O_PATH     ) && (
 
 // only necessary on ebpf side, but must be published as skeleton will refer it
 typedef struct {
-	uint64_t fnv_seed1  ; // intialized to a random value at start of job
-	uint64_t fnv_seed2  ; // intialized to a random value at start of job
-	uint64_t seq_id     ; // a sure job identifier
-	bool     readdir_ok ;
-	bool     is_overlay ; // true if any root_tab entry has is_overlay
+	uint64_t       fnv_seed1   ; // intialized to a random value at start of job
+	uint64_t       fnv_seed2   ; // intialized to a random value at start of job
+	uint64_t       seq_id      ; // a sure job identifier
+	EbpfMagicFlags magic_flags ;
+	bool           is_overlay  ; // true if any root_tab entry has is_overlay
 } EbpfJobInfo ;
 
 #endif

@@ -217,7 +217,7 @@ public :
 void AutodepEbpf::Consumer::handle_event( ThreadCtx const& ctx , EbpfEventHdr const& hdr , ::string const& path ) {
 	SWEAR( hdr.kind>=EBPF_HAS_DATA , hdr.kind ) ;
 	SWEAR( hdr.kind!=EBPF_PANIC               ) ;
-	rp.tid = ctx.tid ;
+	rp.tid = ctx.start.tid ;
 	if (hdr.kind>=EBPF_2) {
 		FileDigest fd_src { self , hdr         , path         , false/*is_dst*/ } ;
 		FileDigest fd_dst { self , ctx.dst_hdr , ctx.dst_path , true /*is_dst*/ } ;
@@ -325,7 +325,8 @@ void AutodepEbpf::init(Gather& gather) {
 	//
 	ring_buf.consumer.init(gather) ;
 	//
-	ring_buf.readdir_ok = ade.readdir_ok ;
+	if (ade.readdir_ok     ) ring_buf.magic_flags |= EBPF_MAGIC_F_READDIR_OK   ;
+	if (ade.mount_chroot_ok) ring_buf.magic_flags |= EBPF_MAGIC_F_FORBIDDEN_OK ;
 	ring_buf.init() ;
 	EbpfRootInfo ext_root_info { .root_id=+EBPF_ROOT_ID_EXTERN , .is_overlay=false , .has_sub=false } ;
 	/**/                                       RingBufBase::s_add_root( ext_root_info , ade.repo_root_s+PrivateAdminDirS , false         ) ;

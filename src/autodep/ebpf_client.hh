@@ -33,15 +33,15 @@ namespace EbpfDaemon {
 	inline std::string get_sock_name(                      ) { return get_file_name("sock") ; }
 
 	struct RingBufBase {
-		static void s_start_job(                                                     ) ;        // called by top level job thread
-		static void s_add_root ( EbpfRootInfo , std::string const& , bool add_uphill ) ;        // called from tracer
+		static void s_start_job(                                                     ) ; // called by top level job thread
+		static void s_add_root ( EbpfRootInfo , std::string const& , bool add_uphill ) ; // called from tracer
 		// statics
 		std::string s_mk_path(std::string_view) ;
 	public :
 		// cxtors & co
 		RingBufBase(                  ) = default ;
-		RingBufBase(RingBufBase const&) = delete  ;                                             // not copyable (move may be implemented by taking care of fd's)
-		RingBufBase( EbpfJobId jid , int rbfd ) : job_id{jid} , _ring_buf_fd{rbfd} { init() ; }
+		RingBufBase(RingBufBase const&) = delete  ;                                      // not copyable (move may be implemented by taking care of fd's)
+		RingBufBase( EbpfJobId jid , int rbfd , EbpfMagicFlags mfs=0 ) : job_id{jid} , magic_flags{mfs} , _ring_buf_fd{rbfd} { init() ; }
 		~RingBufBase() ;
 		void init() ;
 		bool operator+() const { return _ring_buf_fd>=0 ; }
@@ -49,8 +49,8 @@ namespace EbpfDaemon {
 		// services
 		bool/*ok*/ connect_to_daemon() ;
 		// data
-		EbpfJobId job_id     = 0     ;
-		bool      readdir_ok = false ;
+		EbpfJobId      job_id      = 0 ;
+		EbpfMagicFlags magic_flags = 0 ;
 	protected :
 		int _ring_buf_fd = -1 ;
 	private :
@@ -59,24 +59,23 @@ namespace EbpfDaemon {
 	} ;
 
 	struct ThreadCtx {
-		pid_t        pid      = 0  ;
-		pid_t        tid      = 0  ;
-		EbpfEventHdr dst_hdr  = {} ;
-		std::string  dst_path = {} ;
+		EbpfEventHdrStart start    = {} ;
+		EbpfEventHdr      dst_hdr  = {} ;
+		std::string       dst_path = {} ;
 	} ;
 
 	template<class Consumer> struct RingBuf : RingBufBase {
 	private :
 		static int _s_handle_event( void* ctx , void* data , size_t sz ) {
 			RingBuf& ring_buf = *static_cast<RingBuf*>(ctx) ;
-			try                          { ring_buf._handle_event(data,sz) ; return 0 ; } // ebpf ring buffer must not see the exception
-			catch (std::string const& e) { ring_buf._msg = e ;               return 1 ; } // so it is saved in a variable in rethrown outside consume loop
+			try                          { ring_buf._handle_event(data,sz) ; return 0 ; }                   // ebpf ring buffer must not see the exception
+			catch (std::string const& e) { ring_buf._msg = e ;               return 1 ; }                   // so it is saved in a variable in rethrown outside consume loop
 		}
 		// cxtors & co
 	public :
 		RingBuf(              ) = default ;
-		RingBuf(RingBuf const&) = delete  ;                                               // not copyable nor movable (this is recorded inside _ring_buf as its ctx)
-		RingBuf( EbpfJobId jid , int rbfd ) : RingBufBase{jid,rbfd} { init() ; }
+		RingBuf(RingBuf const&) = delete  ;                                                                 // not copyable nor movable (this is recorded inside _ring_buf as its ctx)
+		RingBuf( EbpfJobId jid , int rbfd , EbpfMagicFlags mfs=0 ) : RingBufBase{jid,rbfd,mfs} { init() ; }
 		~RingBuf() {
 			if (epoll_fd!=-1) ::close            (epoll_fd ) ;
 			if (_ring_buf   ) ::ring_buffer__free(_ring_buf) ;
@@ -88,7 +87,7 @@ namespace EbpfDaemon {
 			epoll_fd  = ::ring_buffer__epoll_fd(_ring_buf)                                            ;
 		}
 		// services
-		bool/*done*/ consume() {                                                          // consume available events
+		bool/*done*/ consume() {                                                                            // consume available events
 			_msg = {} ;
 			::ring_buffer__consume(_ring_buf) ;
 			if (_msg.empty()) return _done ;
@@ -100,8 +99,8 @@ namespace EbpfDaemon {
 			if (sz<sizeof(EbpfEventHdr)) throw "event too short"s ;
 			//
 			EbpfEventHdr const& hdr = *static_cast<EbpfEventHdr const*>(data) ;
-			if (_done) return ;                                                           // this is not strictly impossible in case of race (there is a small window when a sub-process ...
-			switch (hdr.kind) {                                                           // ... still alive when top-level job process dies)
+			if (_done) return ;                                                 // this is not strictly impossible in case of race (there is a small window when a sub-process ...
+			switch (hdr.kind) {                                                 // ... still alive when top-level job process dies)
 				case EBPF_JOB_START : _started = true ; break ;
 				case EBPF_JOB_END   : _done    = true ; break ;
 				default             : ;
@@ -110,7 +109,7 @@ namespace EbpfDaemon {
 			switch (hdr.kind) {
 				case EBPF_JOB_START    :
 				case EBPF_PROC_START   :
-				case EBPF_THREAD_START : if ( !_ctxs.insert({ hdr.key , {hdr.start.pid,hdr.start.tid} }).second ) throw "double thread start"s ; break ;
+				case EBPF_THREAD_START : if ( !_ctxs.insert({ hdr.key , {hdr.start} }).second ) throw "double thread start"s ; break ;
 				default                : ;
 			}
 			if (hdr.kind>=EBPF_HAS_DATA) {
@@ -132,10 +131,14 @@ namespace EbpfDaemon {
 				}
 			}
 			switch (hdr.kind) {
-				case EBPF_JOB_END    :
+				case EBPF_JOB_END    : {
+					pid_t pid = _ctxs.at(hdr.key).start.pid ;
+					for( auto const& [_,ctx] : _ctxs )
+						if ( ctx.start.pid!=pid && ctx.start.pid>1/*defensive*/ ) ::kill( ctx.start.pid , SIGKILL ) ;          // kill surviving processes
+				} return ;
 				case EBPF_PROC_END   :
-				case EBPF_THREAD_END : if (!_ctxs.erase(hdr.key)) throw "double thread end"s ;  break ;
-				default              : if (hdr.flags&EBPF_F_STOP) _to_wake_up.insert(_ctxs.at(hdr.key).pid) ;                                // restart if not ended
+				case EBPF_THREAD_END : if (!_ctxs.erase(hdr.key)) throw "double thread end"s ; break ;
+				default              : if (hdr.flags&EBPF_F_STOP) _to_wake_up.insert(_ctxs.at(hdr.key).start.tid) ;            // restart if not ended
 			}
 			if ( !_to_wake_up.empty() && ring__avail_data_size(ring_buffer__ring(_ring_buf,0/*idx*/))<EBPF_RING_BUF_MARGIN ) { // restart stopped processes when queue level is low enough
 				for( pid_t pid : _to_wake_up ) kill( pid , SIGCONT ) ;
