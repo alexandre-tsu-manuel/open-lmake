@@ -35,7 +35,8 @@ struct AutodepEbpf {
 	// accesses
 	Fd epoll_fd() const { return ring_buf.epoll_fd ; }
 	// services
-	bool/*done*/ consume() { return ring_buf.consume() ; }
+	void consume () { ring_buf.consume () ; }
+	void finalize() { ring_buf.finalize() ; }
 	// data
 	EbpfDaemon::RingBuf<Consumer> ring_buf ;
 	::vector_s                    roots    ;

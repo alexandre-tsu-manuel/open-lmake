@@ -20,11 +20,11 @@ if __name__!='__main__' :
 			cat dep1 > {OUT}
 			lcheck_deps -s
 			lcheck_deps -d 2
-			sleep 1
-			cat dep2 > {OUT} ; cat {OUT}.dir/1 || echo star > {OUT}.dir/1
-			sleep 2
-			cat dep3 > {OUT} ; cat {OUT}.dir/1 || echo star > {OUT}.dir/1
-		'''                                                               # sleep to ensure job is killed when lcheck_deps fails
+			sleep 1                                                     # sleep to ensure job is killed when lcheck_deps fails
+			cat dep2 >{OUT} ; cat {OUT}.dir/1 || echo star >{OUT}.dir/1
+			sleep 2                                                     # .
+			cat dep3 >{OUT} ; cat {OUT}.dir/1 || echo star >{OUT}.dir/1
+		'''
 
 	class Dep(Rule) :
 		target = r'dep{D:\d+}'

@@ -21,21 +21,21 @@ using namespace Time ;
 
 ClientSockFd g_server_fd ;
 
-static Bool3 is_dark_video( Fd in_fd , Fd out_fd ) {
+static VideoMode _video_mode( Fd in_fd , Fd out_fd ) {
 	using Event = Epoll<NewType>::Event ;
-	Trace trace("is_dark_video",in_fd,out_fd) ;
+	Trace trace("_is_dark_video",in_fd,out_fd) ;
 	//
 	struct ::stat in_stat  ;
 	struct ::stat out_stat ;
 	::fstat(in_fd ,&in_stat ) ;
 	::fstat(out_fd,&out_stat) ;
 	// we need to send commands to out_fd and receive replies from in_fd, verify that they are both tty's and refer to the same one
-	if ( !S_ISCHR(in_stat.st_mode) || !S_ISCHR(out_stat.st_mode) ) return Maybe ;       // one is not a tty
-	if (          in_stat.st_dev   !=          out_stat.st_dev   ) return Maybe ;       // not the same xxx, not the same tty
-	if (          in_stat.st_ino   !=          out_stat.st_ino   ) return Maybe ;       // .
-	if (          in_stat.st_rdev  !=          out_stat.st_rdev  ) return Maybe ;       // .
+	if ( !S_ISCHR(in_stat.st_mode) || !S_ISCHR(out_stat.st_mode) ) return {} ;          // one is not a tty
+	if (          in_stat.st_dev   !=          out_stat.st_dev   ) return {} ;          // not the same xxx, not the same tty
+	if (          in_stat.st_ino   !=          out_stat.st_ino   ) return {} ;          // .
+	if (          in_stat.st_rdev  !=          out_stat.st_rdev  ) return {} ;          // .
 	//
-	Bool3          res       = Maybe ;
+	VideoMode      res       ;
 	struct termios old_attrs ;
 	struct termios new_attrs ;
 	//
@@ -84,7 +84,7 @@ static Bool3 is_dark_video( Fd in_fd , Fd out_fd ) {
 				//
 				for( int i : iota(3) ) lum[fg] += from_string<uint32_t>(t[i],true/*empty_ok*/,16,&::ref(size_t())) ; // add all 3 components as a rough approximation of the luminance
 			}
-			res = lum[true/*foreground*/]>lum[false/*foreground*/] ? Yes : No ;
+			res = { No|(lum[true/*foreground*/]>lum[false/*foreground*/]) , true/*title*/ } ;
 			trace("found",lum[0],lum[1],res) ;
 		} catch (::string const& e) { trace("catch",e) ; }
 		trace("restore") ;
@@ -110,19 +110,19 @@ Rc _out_proc( ::vector_s* /*out*/ files , ReqProc proc , bool read_only , bool r
 	//
 	::vector_s cmd_line_files ;                                       try { cmd_line_files = cmd_line.files() ; } catch (::string const& e) { syntax.usage(e) ; }
 	bool       sync           = cmd_line.flags[ReqFlag::Sync]       ;
-	::string   dv_str         = cmd_line.flag_args[+ReqFlag::Video] ; if (!dv_str) dv_str = get_env("LMAKE_VIDEO") ;
+	::string   vm_str         = cmd_line.flag_args[+ReqFlag::Video] ; if (!vm_str) vm_str = get_env("LMAKE_VIDEO") ;
 	Rc         rc             = Rc::ServerCrash                     ;                                                 // until we are reported a real rc
 	pid_t      server_pid     = 0                                   ;
-	Bool3      dv             = Maybe                               ;
-	switch (dv_str[0]) {
-		case 'd' : case 'D' : dv = Yes   ;                                                         break ;            // dark mode
-		case 'l' : case 'L' : dv = No    ;                                                         break ;            // light mode
-		case 'f' : case 'F' : dv = Maybe ;                                                         break ;            // f(ile) : force no color
-		default             : if (!get_env("NO_COLOR")) dv = is_dark_video(Fd::Stdin,Fd::Stdout) ;
-	}
-	trace("dark_video",dv_str,dv,STR(sync)) ;
+	VideoMode  vm             ; //!                      dark    title
+	if      (vm_str.find("dark"    )!=Npos) vm       = { Yes   , true  }                 ;
+	else if (vm_str.find("light"   )!=Npos) vm       = { No    , true  }                 ;
+	else if (vm_str.find("file"    )!=Npos) vm       = { Maybe , false }                 ;
+	else                                    vm       = _video_mode(Fd::Stdin,Fd::Stdout) ;
+	if      (vm_str.find("no-title")!=Npos) vm.title = false                             ;
+	else if (vm_str.find("title"   )!=Npos) vm.title = true                              ;
+	trace("video_mode",vm_str,vm,STR(sync)) ;
 	//
-	ReqRpcReq rrr { proc , cmd_line_files , { dv , cmd_line } } ;
+	ReqRpcReq rrr { proc , cmd_line_files , { vm , cmd_line } } ;
 	//
 	::vector_s server_cmd_line = { *g_lmake_root_s+"bin/lmake_server" , "-d"/*no_daemon*/ , "-c"+*g_startup_dir_s } ;
 	if (!refresh ) server_cmd_line.emplace_back("-r") ;                                                               // -r means no refresh

@@ -127,6 +127,14 @@ enum class ReqRpcReplyProc : uint8_t {
 ,	Stderr
 } ;
 
+struct VideoMode {
+	// cxtors & co
+	void operator>>(::string&) const ;
+	// data
+	Bool3 dark  = Maybe ; // Maybe means to file (no color)
+	bool  title = false ; // if true, emit title escape sequences
+} ;
+
 struct ReqSyntax : Syntax<ReqFlag,ReqKey,ReqMark> {
 	ReqSyntax() = default ;
 	ReqSyntax(                                                                        ::umap<ReqFlag,FlagSpec> const& fs , ReqFlags with_flags=~ReqFlags() ) : ReqSyntax{{},{},fs,with_flags} {}
@@ -150,18 +158,18 @@ struct ReqOptions {
 	// cxtors & co
 	ReqOptions(                    ) : flag_args{*new FlagArgs} {             }
 	ReqOptions(ReqOptions const& ro) : ReqOptions{}             { self = ro ; }
-	ReqOptions( ::string const& sds , Bool3 rv , ReqKey k , ReqMark m , ::umap_ss const& ue , ReqFlags f={} , FlagArgs const& fa={} ) :
+	ReqOptions( ::string const& sds , VideoMode vm , ReqKey k , ReqMark m , ::umap_ss const& ue , ReqFlags f={} , FlagArgs const& fa={} ) :
 		startup_dir_s { sds               }
-	,	dark_video    { rv                }
+	,	video_mode    { vm                }
 	,	key           { k                 }
 	,	mark          { m                 }
 	,	flags         { f                 }
 	,	flag_args     { *new FlagArgs{fa} }
 	,	user_env      { ue                }
 	{}
-	ReqOptions( Bool3 rv , ReqCmdLine cl ) :
+	ReqOptions( VideoMode vm , ReqCmdLine cl ) :
 		startup_dir_s { *g_startup_dir_s            }
-	,	dark_video    { rv                          }
+	,	video_mode    { vm                          }
 	,	key           { cl.key1                     }
 	,	mark          { cl.key2                     }
 	,	flags         { cl.flags                    }
@@ -173,7 +181,7 @@ struct ReqOptions {
 	}
 	ReqOptions& operator=(ReqOptions const& ro) {
 		startup_dir_s = ro.startup_dir_s ;
-		dark_video    = ro.dark_video    ;
+		video_mode    = ro.video_mode    ;
 		key           = ro.key           ;
 		mark          = ro.mark          ;
 		flags         = ro.flags         ;
@@ -184,7 +192,7 @@ struct ReqOptions {
 	void operator>>(::string&) const ;
 	template<IsStream S> void serdes(S& s) {
 		/**/                        ::serdes( s , startup_dir_s    ) ;
-		/**/                        ::serdes( s , dark_video       ) ;
+		/**/                        ::serdes( s , video_mode       ) ;
 		/**/                        ::serdes( s , key,mark         ) ;
 		/**/                        ::serdes( s , flags,flag_args  ) ;
 		if constexpr (IsIStream<S>) ::serdes( s , user_env         ) ;
@@ -192,12 +200,12 @@ struct ReqOptions {
 	}
 	// data
 	::string               startup_dir_s ;
-	Bool3                  dark_video    = Maybe        ; // if Maybe <=> not a terminal, do not colorize
+	VideoMode              video_mode    ;
 	ReqKey                 key           = ReqKey::None ;
 	ReqMark                mark          = {}           ;
 	ReqFlags               flags         ;
-	::array_s<N<ReqFlag>>& flag_args     ;                // owned, avoid putting enormous array in place as it appears in g_engine_queue and that would make *all* items enormous
-	::umap_ss              user_env      ;                // environment as captured by client
+	::array_s<N<ReqFlag>>& flag_args     ; // owned, avoid putting enormous array in place as it appears in g_engine_queue and that would make *all* items enormous
+	::umap_ss              user_env      ; // environment as captured by client
 } ;
 
 struct ReqRpcReq {

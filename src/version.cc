@@ -4,7 +4,7 @@ namespace Version {
 	uint64_t    constexpr Codec = 3       ; // 14f6466440812eb056085e97f4b8bcb7
 	uint64_t    constexpr Repo  = 73      ; // e45d7a0cc9c03763e5e1f2f7b7e006fd
 	uint64_t    constexpr Job   = 39      ; // afb483aeb5822d93e10926e1cb0634aa
-	uint64_t    constexpr Ebpf  = 4       ; // e39513fee1006ea1af124a5d0e81f521
+	uint64_t    constexpr Ebpf  = 5       ; // f4081dbe5471da30b7fc91b0044f94e8
 	const char* const     Major = "26.12" ;
 	uint64_t    constexpr Tag   = 0       ;
 }
@@ -3132,7 +3132,7 @@ namespace Version {
 //	// END_OF_VERSIONING
 
 // *******************************************
-// * Ebpf : e39513fee1006ea1af124a5d0e81f521 *
+// * Ebpf : f4081dbe5471da30b7fc91b0044f94e8 *
 // *******************************************
 //
 //// START_OF_VERSIONING EBPF
@@ -3147,6 +3147,7 @@ namespace Version {
 //	// START_OF_VERSIONING EBPF
 //	typedef enum {
 //		EBPF_MAGIC_REGISTER // from tracer : register as job tracer
+//	,	EBPF_MAGIC_FINALIZE // from tracer : finalize job
 //	,	EBPF_MAGIC_ROOT     // from tracer : add a root dir to job
 //	,	EBPF_MAGIC_JOB      // from tracee : identify top level job thread
 //	,	EBPF_MAGIC_DISABLE  // from tracee : temporarily disable tracking
@@ -3201,11 +3202,9 @@ namespace Version {
 //		EBPF_NONE
 //		// process tracking
 //	,	EBPF_JOB_START             // job has exited
-//	,	EBPF_PROC_START            // a process has been created in the job (implies EBPF_THREAD_START)
-//	,	EBPF_THREAD_START          // a thread  has been created in the job
-//	,	EBPF_THREAD_END            // a thread  has exited
-//	,	EBPF_PROC_END              // a process has exited                  (implies EBPF_THREAD_EXIT )
-//	,	EBPF_JOB_END               // job has exited
+//	,	EBPF_THREAD_START          // a thread has been created
+//	,	EBPF_THREAD_END            // a thread has exited
+//	,	EBPF_OVERFLOW              // report if ring buf has overflowed
 //	,	EBPF_PANIC                 // an error occurred, reason is in data
 //		// misc
 //	,	EBPF_PATH_RES              // a symlink traversed during path resolution
@@ -3258,6 +3257,10 @@ namespace Version {
 //	// END_OF_VERSIONING
 //	// START_OF_VERSIONING EBPF
 //	typedef struct {
+//		pid_t job    ;                           // thread id in the top-tevel namespace of the tracer, only used to prevent leak between jobs
+//		pid_t thread ;                           // thread id in the top-level namespace of the current thread
+//	} EbpfEventHdrKey ;
+//	typedef struct {
 //		pid_t pid    ;                           // in current namespace
 //		pid_t tid    ;                           // .
 //		bool  kernel ;
@@ -3268,15 +3271,16 @@ namespace Version {
 //		uint64_t mtime_ns ;                      // st_mtime*10^9+st_mtime_ns before access
 //	} EbpfEventHdrAccess ;
 //	typedef struct {
-//		uint32_t   key       ;                   // thread id in the top-level namespace, only used as a key to identify all the streams
-//		EbpfRootId root_id   ;
-//		EbpfFlags  flags     ;
-//		uint8_t    kind      ;                   // enum : EbpfKind
-//		uint8_t    file_kind ;                   // enum : EbpfFileKind
-//		uint16_t   syscall   ;                   // syscall number (15 bits is more than enough, msb means 32-bit), should be in access but layout would be less efficient
+//		EbpfEventHdrKey key       ;
+//		EbpfRootId      root_id   ;
+//		EbpfFlags       flags     ;
+//		uint8_t         kind      ;              // enum : EbpfKind
+//		uint8_t         file_kind ;              // enum : EbpfFileKind
+//		uint16_t        syscall   ;              // syscall number (15 bits is more than enough, msb means 32-bit), should be in access but layout would be less efficient
 //		union {
-//			EbpfEventHdrStart  start  ;          // if kind=EBPF_START*
-//			EbpfEventHdrAccess access ;          // if kind>=EBPF_ACCESS
+//			EbpfEventHdrStart  start    ;        // if kind==EBPF_START*
+//			EbpfEventHdrAccess access   ;        // if kind>=EBPF_ACCESS
+//			bool               overflow ;        // if kind==EBPF_OVERFLOW
 //		} ;
 //	} EbpfEventHdr ;
 //	typedef struct {

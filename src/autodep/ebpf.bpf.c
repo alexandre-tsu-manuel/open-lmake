@@ -89,7 +89,6 @@ const volatile uint32_t    NRoots                              = N_ROOTS ;
 //
 
 EbpfJobInfo g_job_infos[N_JOBS] ;
-uint64_t    g_seq_id            = 0 ;
 
 //
 // maps
@@ -109,25 +108,23 @@ struct {                                                  // job_id -> that job'
 typedef enum {
 	LOC_NONE
 ,	LOC_UNKNOWN
-,	LOC_DEP                                           // repo root or a src dir
+,	LOC_DEP                           // repo root or a src dir
 ,	LOC_TMP
 ,	LOC_EXTERN
 } Loc ;
-typedef struct {
-	uint64_t       seq_id           ;
-	struct dentry* dentry           ;                 // used to fight recursion_misses : fentry|fexit/* hooks may exceptionally miss a call, so critical hooks are duplicated and need deduplication
-	bool           in_io_uring      ;                 // .
-	bool           is_tracer        ;                 // true for tracer that launches job
-	bool           kernel           ;                 // true for threads executing io_uring reqs
-	bool           is_job           ;                 // true for root thread of job
-	bool           disabled         ;                 // autodep is disabled for this thread (not inherited)
-	bool           need_stop        ;
-	EbpfRootId     last_lnk_root_id ;
-	bool           dst_reported     ;                 // true if dest has already been reported
-	bool           is_overlay       ;
-	JobId          job_id           ;
-	uint16_t       file_len         ;                 // len of file name in ev
-	EbpfEvent      ev               ;                 // event being built, off-stack as it is large
+typedef struct {                      // valid   |
+	struct dentry* dentry           ; // access  | used to fight recursion_misses : fentry|fexit/* hooks may exceptionally miss a call, so critical hooks are duplicated and need deduplication
+	bool           in_io_uring      ; // access  | .
+	bool           is_tracer        ; // always  | true for tracer that launches job
+	bool           kernel           ; // !tracer | true for threads executing io_uring reqs
+	bool           disabled         ; // !tracer | autodep is disabled for this thread (not inherited)
+	bool           need_stop        ; // access  |
+	EbpfRootId     last_lnk_root_id ; // access  |
+	bool           dst_reported     ; // access  | true if dest has already been reported
+	bool           is_overlay       ; // access  |
+	JobId          job_id           ; // always  |
+	uint16_t       file_len         ; // !tracer | len of file name in ev
+	EbpfEvent      ev               ; //         | event being built, off-stack as it is large
 } Task ;
 struct {                                              // state of the traced threads
 	__uint( type      , BPF_MAP_TYPE_TASK_STORAGE ) ;
@@ -160,10 +157,10 @@ struct {
 
 // for io_uring
 typedef struct {
-	uint8_t  kind           ; // only used in io_ctxs1
-	uint     flags          ; // .
-	int      dfd            ;
-	char     path[PATH_MAX] ;
+	uint8_t kind           ; // only used in io_ctxs1
+	uint    flags          ; // .
+	int     dfd            ;
+	char    path[PATH_MAX] ;
 } IoCtx ;
 struct {
 	__uint( type      , BPF_MAP_TYPE_TASK_STORAGE ) ;
@@ -459,15 +456,15 @@ static long/*stop*/ _locate_step( uint64_t idx , void* ctx ) {
 	return false/*stop*/ ;
 }
 static __always_inline EbpfRootId _locate(Task* tv) {
-	uint32_t     jid      = tv->job_id                               ;
-	void*        root_tab = bpf_map_lookup_elem( &root_tabs , &jid ) ; if (!root_tab) return EBPF_ROOT_ID_UNKNOWN ;
-	EbpfJobInfo* ji       = g_job_infos+(jid<N_JOBS?jid:0)           ;                                              // please verifier
+	uint32_t     jid      = tv->job_id                               ; if ( !jid || jid>=N_JOBS ) return EBPF_ROOT_ID_UNKNOWN ; // XXX/ : clang bug : use 32-bit
+	EbpfJobInfo* ji       = g_job_infos + jid                        ;                                                          // XXX/ : clang bug : get ji before test on root_tab to please verifier
+	void*        root_tab = bpf_map_lookup_elem( &root_tabs , &jid ) ; if ( !root_tab           ) return EBPF_ROOT_ID_UNKNOWN ;
 	//
 	LocateCtx ctx = {
 		.file     = tv->ev.data
 	,	.root_tab = root_tab
 	,	.hash1    = ji->fnv_seed1,.hash2=ji->fnv_seed2
-	,	.n_dots   = 3                                                                                               // process initial /
+	,	.n_dots   = 3                                                                                                           // process initial /
 	,	.root_id  = EBPF_ROOT_ID_EXTERN
 	} ;
 	bpf_loop( PATH_MAX , _locate_step , &ctx , 0/*flags*/ ) ;
@@ -475,9 +472,10 @@ static __always_inline EbpfRootId _locate(Task* tv) {
 	return ctx.root_id ;
 }
 static __always_inline RootKey _root_key( const char* file , uint32_t job_id ) {
-	uint32_t     jid  = job_id                                                                               ;
-	EbpfJobInfo* ji   = g_job_infos+(jid<N_JOBS?jid:0)                                                       ;      // please verifier
-	LocateCtx    ctx  = { .file=file , .root_tab=0 , .hash1=ji->fnv_seed1,.hash2=ji->fnv_seed2 , .n_dots=3 } ;      // n_dots=3 to process initial /
+	uint32_t     jid  = job_id            ; if ( !jid || jid>=N_JOBS ) { RootKey e = {0} ; return e ; }                         // XXX/ : clang bug : use 32-bit
+	EbpfJobInfo* ji   = g_job_infos + jid ;
+	//
+	LocateCtx ctx  = { .file=file , .root_tab=0 , .hash1=ji->fnv_seed1,.hash2=ji->fnv_seed2 , .n_dots=3 } ;                     // n_dots=3 to process initial /
 	bpf_loop( PATH_MAX , _locate_step , &ctx , 0/*flags*/ ) ;
 	return _mk_key2( ctx.hash1 , ctx.hash2 ) ;
 }
@@ -512,19 +510,18 @@ static __always_inline void _reset_ev( Task* tv , bool full ) {
 }
 
 // push tv->ev to the ring buffer of its job, if the job is gone, the event is dropped
-static __noinline bool/*ok*/ _emit( struct task_struct* t , Task* tv , int rc , bool expect_exist ) {                         // expect_exist is valid only if flgs&EBPF_F_DEP_STAT
-	/**/                                                                   if ( tv->is_tracer          ) return false/*ok*/ ; // defensive
-	uint32_t      jid         = tv->job_id                               ; if ( !jid || jid>=N_JOBS    ) return false/*. */ ; // 32-bits to access ring_bufs
-	EbpfJobInfo*  ji          = g_job_infos + jid                        ; if ( ji->seq_id!=tv->seq_id ) return false/*. */ ;
+static __noinline bool/*ok*/ _emit( struct task_struct* t , Task* tv , int rc , bool expect_exist ) {                      // expect_exist is valid only if flgs&EBPF_F_DEP_STAT
+	uint32_t      jid         = tv->job_id                               ; if ( !jid || jid>=N_JOBS ) return false/*. */ ; // 32-bit to access ring_bufs
+	EbpfJobInfo*  ji          = g_job_infos + jid                        ;                                                 // XXX/ : clang bug : get ji before test on kind to please verifier
 	EbpfEvent  *  ev          = &tv->ev                                  ;
-	EbpfEventKind kind        = ev->hdr.kind                             ; if ( !kind                  ) return true /*. */ ;
+	EbpfEventKind kind        = ev->hdr.kind                             ; if ( !kind               ) return true /*. */ ;
 	uint32_t      sz          = sizeof(EbpfEventHdr)                     ;
-	void*         rb          = bpf_map_lookup_elem( &ring_bufs , &jid ) ; if ( !rb                    ) return false/*. */ ;
+	void*         rb          = bpf_map_lookup_elem( &ring_bufs , &jid ) ; if ( !rb                 ) return false/*. */ ;
 	bool          syscall_end = kind>=EBPF_SYSCALL                       ;
 	bool          stop        = false                                    ;
 	if (kind>=EBPF_HAS_DATA) {
 		// manage sz
-		sz += tv->file_len ; if (sz>=sizeof(EbpfEvent)) return false/*ok*/ ;                                                  // please verifier
+		sz += tv->file_len ; if (sz>=sizeof(EbpfEvent)) return false/*ok*/ ;                                               // please verifier
 		if (kind==EBPF_PANIC) goto Send ;
 		if (kind>EBPF_NOP   ) {
 			// filter out useless reports
@@ -538,26 +535,26 @@ static __noinline bool/*ok*/ _emit( struct task_struct* t , Task* tv , int rc , 
 		}
 		// manage stop
 		if (kind!=EBPF_NOP) {
-			if ( ev->hdr.root_id  ==EBPF_ROOT_ID_ABS           ) tv->is_overlay |= ji->is_overlay ;                           // be pessimistic if we dont know where we are
-			if ( ev->hdr.file_kind!=EBPF_FILE_NONE             ) stop           |= tv->is_overlay ;                           // must probe each upper/lower for file existence in userland
-			if ( kind==EBPF_EXEC && !(ev->hdr.flags&EBPF_F_OK) ) stop            = true           ;                           // must walk interpreter chain                    in userland
+			if ( ev->hdr.root_id  ==EBPF_ROOT_ID_ABS           ) tv->is_overlay |= ji->is_overlay ;                        // be pessimistic if we dont know where we are
+			if ( ev->hdr.file_kind!=EBPF_FILE_NONE             ) stop           |= tv->is_overlay ;                        // must probe each upper/lower for file existence in userland
+			if ( kind==EBPF_EXEC && !(ev->hdr.flags&EBPF_F_OK) ) stop            = true           ;                        // must walk interpreter chain                    in userland
 			if ( kind>EBPF_NOP || kind==EBPF_DST )
 				stop |=
-					ev->hdr.file_kind==EBPF_FILE_UNKNOWN                                                                      // file has to be stat'ed
-				||	ev->hdr.flags&EBPF_F_SEEN_LNK                                                                             // path reconstruction is not trivial
-				||	ev->hdr.file_kind==EBPF_FILE_DIR && (kind>=EBPF_2||kind==EBPF_DST)                                        // a dir may have to or certainly must be listed
+					ev->hdr.file_kind==EBPF_FILE_UNKNOWN                                                                   // file has to be stat'ed
+				||	ev->hdr.flags&EBPF_F_SEEN_LNK                                                                          // path reconstruction is not trivial
+				||	ev->hdr.file_kind==EBPF_FILE_DIR && (kind>=EBPF_2||kind==EBPF_DST)                                     // a dir may have to or certainly must be listed
 				;
 		}
 		if (stop) {
-			if      (tv->kernel       )   stop = false ;                                                                      // io_uring worker threads cannot be stopped (best effort)
-			else if (kind<EBPF_SYSCALL) { stop = false ; tv->need_stop = true ; }                                             // stop at end of syscall
+			if      (tv->kernel       )   stop = false ;                                                                   // io_uring worker threads cannot be stopped (best effort)
+			else if (kind<EBPF_SYSCALL) { stop = false ; tv->need_stop = true ; }                                          // stop at end of syscall
 		}
 		if (kind>=EBPF_SYSCALL) {
 			if (tv->need_stop) {
 				stop = true ;
 			} else if (!stop) {
 				int room = RING_BUF_SZ - (int32_t)bpf_ringbuf_query( rb , BPF_RB_AVAIL_DATA ) ;
-				if (room<RING_BUF_MARGIN) stop = true ;                                                                       // force stop if ring buf has not enough room
+				if (room<RING_BUF_MARGIN) stop = true ;                                                                    // force stop if ring buf has not enough room
 			}
 		}
 	}
@@ -565,12 +562,12 @@ Send :
 	if ( kind!=EBPF_NOP || stop ) {
 		if (stop) {
 			if (kind==EBPF_NOP) ev->hdr.kind   = EBPF_NONE   ;
-			/**/                ev->hdr.flags |= EBPF_F_STOP ;                                                                // tell userland to continue thread
-			bpf_send_signal_thread(SIGSTOP) ;                                                                                 // and stop it
+			/**/                ev->hdr.flags |= EBPF_F_STOP ;                                                             // tell userland to continue thread
+			bpf_send_signal_thread(SIGSTOP) ;                                                                              // and stop it
 		}
 		if (bpf_ringbuf_output(rb,ev,sz,0/*flags*/)!=0) {
-			if (stop) bpf_send_signal_thread(SIGCONT) ;                                                                       // continue thread as userland has not been told to do so
-			ji->seq_id = 0 ;                                                                                                  // dont emit any further, in particular dont emit job end
+			if (stop) bpf_send_signal_thread(SIGCONT) ;                                                                    // continue thread as userland has not been told to do so
+			ji->overflow = true ;
 			return false/*ok*/ ;
 		}
 	}
@@ -578,7 +575,7 @@ Send :
 	_reset_ev( tv , kind>=EBPF_SYSCALL || kind==EBPF_PANIC || kind<=EBPF_THREAD_START ) ;
 	return true/*ok*/ ;
 }
-static __always_inline bool/*ok*/ _emit_simple( struct task_struct* t , Task* tv ) {                                          // to use when rc/expect_exist is useless
+static __always_inline bool/*ok*/ _emit_simple( struct task_struct* t , Task* tv ) {                                       // to use when rc/expect_exist is useless
 	return _emit( t , tv , 0/*rc*/ , false/*expect_exist*/ ) ;
 }
 
@@ -608,38 +605,41 @@ static __noinline void _do_magic( struct task_struct* t , bool is_32 , struct pt
 	/**/                                                                                if (req.magic!=EBPF_MAGIC_VAL) return ; // avoid plain user code to trigger our magic by chance
 	if (req.proc==EBPF_MAGIC_REGISTER) {
 		/**/                                                                                                  if ( req.register_.version!=Version ) return ; // not the right filter
-		uint32_t     jid = req.register_.job_id                                                             ; if ( !jid || jid>=N_JOBS            ) return ; // XXX/ : clang seems to bug with ...
-		EbpfJobInfo* ji  = g_job_infos + jid                                                                ;                                                // ... 16-bit indexes
-		Task       * tv  = bpf_task_storage_get( &tasks , t , 0/*value*/ , BPF_LOCAL_STORAGE_GET_F_CREATE ) ; if ( !tv                            ) return ;
+		uint32_t     jid = req.register_.job_id                                                             ; if ( !jid || jid>=N_JOBS            ) return ; // XXX/ : clang bug : use 32-bit
+		EbpfJobInfo* ji  = g_job_infos + jid                                                                ;                                                // XXX/ : clang bug : get ji before ...
+		Task       * tv  = bpf_task_storage_get( &tasks , t , 0/*value*/ , BPF_LOCAL_STORAGE_GET_F_CREATE ) ; if ( !tv                            ) return ; // ... test on tv to please verifier
+		EbpfEvent  * ev  = &tv->ev                                                                          ;
 		//
-		tv->ev.hdr.key  = (uint32_t)BPF_CORE_READ(t,pid) ;                                                                                                   // pid field is actually the tid
-		ji->fnv_seed1   = bpf_get_prandom_u32()          ; ji->fnv_seed1 = (ji->fnv_seed1<<32) | bpf_get_prandom_u32() ;                                     // random 64-bits
-		ji->fnv_seed2   = bpf_get_prandom_u32()          ; ji->fnv_seed2 = (ji->fnv_seed2<<32) | bpf_get_prandom_u32() ;                                     // .
-		ji->magic_flags = req.register_.magic_flags      ;
-		ji->seq_id      = ++g_seq_id                     ;                                                                                                   // 0 is reserved to mean no seq id
-		tv->job_id      = jid                            ;
-		tv->is_tracer   = true                           ;                                                                                                   // jobs are registered by tracer
+		*ji = (EbpfJobInfo){                                                                                             // init all fields as it is reused from previous jobs
+			.fnv_seed1   = ((uint64_t)bpf_get_prandom_u32()<<32) | (uint64_t)bpf_get_prandom_u32()                       // random 64-bits
+		,	.fnv_seed2   = ((uint64_t)bpf_get_prandom_u32()<<32) | (uint64_t)bpf_get_prandom_u32()                       // .
+		,	.magic_flags = req.register_.magic_flags
+		} ;
+		tv->job_id         = jid                            ;
+		tv->is_tracer      = true                           ;                                                            // jobs are registered by tracer
+		ev->hdr.key.job    = (uint32_t)BPF_CORE_READ(t,pid) ;                                                            // pid field is actually the tid
+		ev->hdr.key.thread = ev->hdr.key.job                ;
 		return ;
 	}
-	Task* tv = bpf_task_storage_get( &tasks , t , 0/*value*/ , 0/*flags*/ ) ; if (!tv) return ;         // do not consider disabled to manipulate disabled
+	Task* tv = bpf_task_storage_get( &tasks , t , 0/*value*/ , 0/*flags*/ ) ; if (!tv) return ;                          // do not consider disabled to manipulate disabled
 	switch (req.proc) {
 		case EBPF_MAGIC_DISABLE : tv->disabled = true  ; break ;
 		case EBPF_MAGIC_ENABLE  : tv->disabled = false ; break ;
-		case EBPF_MAGIC_JOB     : {
-			/**/                                   if ( !tv->is_tracer      ) return ;                  // called from tracee, but before this call, it used to be tracer
-			uint32_t     jid = tv->job_id        ; if ( !jid || jid>=N_JOBS ) return ;                  // XXX/ : clang seems to bug with 16-bit indexes
-			EbpfJobInfo* ji  = g_job_infos + jid ;
-			tv->is_tracer   = false          ;
-			tv->is_job      = true           ;
-			tv->seq_id      = ji->seq_id     ;
-			tv->ev.hdr.kind = EBPF_JOB_START ;
+		case EBPF_MAGIC_JOB     : {                                                                                      // called once at start of tracee
+			/**/                          if ( !tv->is_tracer      ) return ;                                            // before this call, it used to be tracer
+			uint32_t   jid = tv->job_id ; if ( !jid || jid>=N_JOBS ) return ;                                            // XXX/ : clang bug : use 32-bit
+			EbpfEvent* ev  = &tv->ev    ;
+			tv->is_tracer      = false          ;
+			ev->hdr.kind       = EBPF_JOB_START ;
+			ev->hdr.start.pid  = _get_pid(t)    ;
+			ev->hdr.start.tid  = _get_tid(t)    ;
 			_emit_simple( t , tv ) ;
 		} break ;
 		case EBPF_MAGIC_ROOT : {
 			if (!tv->is_tracer) return ;
-			uint32_t     jid      = tv->job_id                                     ; if (jid>=N_JOBS) return ;
-			EbpfJobInfo* ji       = g_job_infos + jid                              ;
-			void*        root_tab = bpf_map_lookup_elem( &root_tabs , &jid )       ; if (!root_tab  ) return ;
+			uint32_t     jid      = tv->job_id                                     ; if ( !jid || jid>=N_JOBS ) return ; // 32-bit to access root_tabs
+			EbpfJobInfo* ji       = g_job_infos + jid                              ;                                     // XXX/ : clang bug : get ji before test on root_tab to please verifier
+			void       * root_tab = bpf_map_lookup_elem( &root_tabs , &jid )       ; if ( !root_tab           ) return ;
 			bool         is_plain = req.root.root_info.root_id>=EBPF_ROOT_ID_PLAIN ;
 			//
 			ji->is_overlay |= req.root.root_info.is_overlay ;                                           // maintain max of is_overlay fields to be pessimistic in cases where we dont know where we are
@@ -658,35 +658,46 @@ static __noinline void _do_magic( struct task_struct* t , bool is_32 , struct pt
 				bpf_map_update_elem( root_tab , &key , &req.root.root_info , is_plain?0:BPF_NOEXIST ) ; // in case of hash clash : better to be pessimistic (spurious deps instead of missing deps)
 			}
 		} break ;
+		case EBPF_MAGIC_FINALIZE : {
+			if (!tv->is_tracer) return ;
+			uint32_t     jid = tv->job_id        ; if ( !jid || jid>=N_JOBS ) return ;                  // XXX/ : clang bug : use 32-bit
+			EbpfJobInfo* ji  = g_job_infos + jid ;
+			EbpfEvent  * ev  = &tv->ev           ;
+			ji->finalizing   = true          ;                                                          // prevent as much further activity as possible
+			ev->hdr.kind     = EBPF_OVERFLOW ;                                                          // report if ring buf overflowed
+			ev->hdr.overflow = ji->overflow  ;
+			_emit_simple( t , tv ) ;
+		}
 		default : ;
 	}
 }
 
 static __always_inline int _new_task( struct task_struct* parent , struct task_struct* child , bool kernel ) {
-	Task*    ptv     = bpf_task_storage_get( &tasks , parent , 0/*value*/ , 0/*flags*/                     ) ; if (!ptv)                                              return 0 ;
-	Task*    ctv     = bpf_task_storage_get( &tasks , child  , 0/*.    */ , BPF_LOCAL_STORAGE_GET_F_CREATE ) ; if (!ctv) { _panic(ptv,"cannot create thread entry") ; return 0 ; }
-	bool     is_proc =
-		!kernel
-	&&		BPF_CORE_READ( child  , group_leader,thread_pid )
-		!=	BPF_CORE_READ( parent , group_leader,thread_pid )
-	;
+	Task       * ptv = bpf_task_storage_get( &tasks , parent , 0/*value*/ , 0/*flags*/  ) ; if ( !ptv                ) return 0 ;
+	uint32_t     jid = ptv->job_id                                                        ; if ( !jid || jid>=N_JOBS ) return 0 ;
+	EbpfJobInfo* ji  = g_job_infos + jid                                                  ;                                       // XXX/ : clang bug : get ji before test on ctv to please verifier
 	//
-	/**/         ctv->seq_id              = ptv->seq_id                        ;
-	/**/         ctv->job_id              = ptv->job_id                        ;
-	/**/         ctv->is_tracer           = ptv->is_tracer                     ;
-	/**/         ctv->kernel              = kernel                             ;
-	/**/         ctv->ev.hdr.key          = (uint32_t)BPF_CORE_READ(child,pid) ; // pid field is actually the tid
-	if (is_proc) ctv->ev.hdr.kind         = EBPF_PROC_START                    ;
-	else         ctv->ev.hdr.kind         = EBPF_THREAD_START                  ;
-	/**/         ctv->ev.hdr.start.pid    = _get_pid(child)                    ;
-	/**/         ctv->ev.hdr.start.tid    = _get_tid(child)                    ;
-	/**/         ctv->ev.hdr.start.kernel = kernel                             ;
+	Task     * ctv = bpf_task_storage_get( &tasks , child , 0/*value*/ , BPF_LOCAL_STORAGE_GET_F_CREATE ) ; if (!ctv) { _panic(ptv,"cannot create thread entry") ; return 0 ; }
+	EbpfEvent* cev = &ctv->ev                                                                             ;
+	//
+	ctv->job_id         = jid                                ;
+	ctv->is_tracer      = ptv->is_tracer                     ;
+	cev->hdr.key.job    = ptv->ev.hdr.key.job                ;                                                                    // pid field is actually the tid
+	cev->hdr.key.thread = (uint32_t)BPF_CORE_READ(child,pid) ;                                                                    // pid field is actually the tid
+	//
+	if (ptv->is_tracer) return 0 ;
+	//
+	ctv->kernel = kernel ;
 	//
 	if (kernel) { //!                                            value
 		IoCtx* io_ctx1 = bpf_task_storage_get( &io_ctxs1 , child , 0 , BPF_LOCAL_STORAGE_GET_F_CREATE ) ; if (!io_ctx1) { _panic(ctv,"cannot create io context entry 1") ; return 0 ; }
 		IoCtx* io_ctx2 = bpf_task_storage_get( &io_ctxs2 , child , 0 , BPF_LOCAL_STORAGE_GET_F_CREATE ) ; if (!io_ctx2) { _panic(ctv,"cannot create io context entry 2") ; return 0 ; }
 	}
 	//
+	cev->hdr.kind         = EBPF_THREAD_START ;
+	cev->hdr.start.pid    = _get_pid(child)   ;
+	cev->hdr.start.tid    = _get_tid(child)   ;
+	cev->hdr.start.kernel = kernel            ;
 	_emit_simple( child , ctv ) ;
 	return 0 ;
 }
@@ -710,16 +721,10 @@ int BPF_PROG( on_newtask , struct task_struct* child , uint64_t clone_flags ) {
 // if a thread is killed while processing a syscall, its captures are never closed : nobody can depend on such accesses
 SEC("tp_btf/sched_process_exit")
 int BPF_PROG( on_exit , struct task_struct* t ) {
-	Task     * tv = bpf_task_storage_get( &tasks , t , 0/*value*/ , 0/*flags*/ ) ; if (!tv) return 0 ;
-	EbpfEvent* ev = &tv->ev                                                      ;
-	if      (tv->is_job                           ) ev->hdr.kind = EBPF_JOB_END    ;
-	else if (BPF_CORE_READ(t,signal,nr_threads)==1) ev->hdr.kind = EBPF_PROC_END   ;
-	else                                            ev->hdr.kind = EBPF_THREAD_END ;
+	Task* tv = bpf_task_storage_get( &tasks , t , 0/*value*/ , 0/*flags*/ ) ; if ( !tv  || tv->is_tracer ) return 0 ;
+	//
+	tv->ev.hdr.kind = EBPF_THREAD_END ;
 	_emit_simple( t , tv ) ;
-	if (tv->is_job) {
-		uint32_t jid = tv->job_id ; if ( !jid || jid>=N_JOBS ) return 0 ; // XXX/ : clang seems to bug with 16-bits indexes
-		g_job_infos[jid].seq_id = 0 ;                                     // defensive : ensure no further messages
-	}
 	return 0 ;
 }
 
@@ -762,7 +767,7 @@ static long/*stop*/ _walk_step( uint64_t idx , void* ctx ) { //!                
 }
 static __always_inline int16_t/*n_components*/ _walk( Task* tv , struct dentry* dentry ) {
 	EbpfEvent* ev       = &tv->ev                                  ;
-	uint32_t   jid      = tv->job_id                               ;
+	uint32_t   jid      = tv->job_id                               ;                            // 32-bit to access root_tabs
 	void*      root_tab = bpf_map_lookup_elem( &root_tabs , &jid ) ; if (!root_tab) return -1 ;
 	ev->hdr.root_id = EBPF_ROOT_ID_UNKNOWN ;
 	WalkCtx ctx = {
@@ -770,7 +775,7 @@ static __always_inline int16_t/*n_components*/ _walk( Task* tv , struct dentry* 
 	,	.dentry       = dentry
 	,	.tv           = tv
 	,	.n_components = 0
-	,	.off          = tv->file_len // append to whatever is already there
+	,	.off          = tv->file_len                                                            // append to whatever is already there
 	} ;
 	bpf_loop( WALK_MAX_DEPTH , _walk_step , &ctx , 0/*flags*/ ) ;
 	if (ev->hdr.root_id==EBPF_ROOT_ID_UNKNOWN) { _panic(tv,"cannot walk") ; return -1/*n_components*/ ; }
@@ -1063,16 +1068,19 @@ int BPF_PROG( on_sys_enter , struct pt_regs* regs , long nr ) {
 
 SEC("tp_btf/sys_exit")
 int BPF_PROG( on_sys_exit , struct pt_regs* regs , long rc ) {
-	struct task_struct* t   = bpf_get_current_task_btf()     ;
-	Task              * tv  = _capturing1(t)                 ; if ( !tv                 ) return 0 ;
-	uint32_t            jid = tv->job_id                     ; if ( !jid || jid>=N_JOBS ) return 0 ;                   // 32-bits to access ring_bufs
-	EbpfJobInfo       * ji  = g_job_infos+(jid<N_JOBS?jid:0) ;                                                         // please verifier
+	struct task_struct* t   = bpf_get_current_task_btf() ;
+	Task              * tv  = _capturing1(t)             ; if ( !tv                 ) return 0 ;
+	uint32_t            jid = tv->job_id                 ; if ( !jid || jid>=N_JOBS ) return 0 ;                                   // XXX/ : clang bug : use 32-bit
+	EbpfJobInfo       * ji  = g_job_infos + jid          ;                                                                         // XXX/ : clang bug : get ji before test on desr to please verifier
 	//
-	if ( tv->seq_id!=ji->seq_id && !tv->kernel ) bpf_send_signal_thread(SIGKILL) ;                                     // thread is obsolete but this syscall cannot be prevented
+	if (ji->finalizing) {
+		bpf_send_signal_thread(SIGKILL) ;
+		return 0 ;
+	}
 	//
 	EbpfEvent*  ev        = &tv->ev                               ;
-	EbpfScEntry descr     = _get_descr(ev)                        ; if (!descr       ) return 0 ;                      // syscall accesses no file names
-	/**/                                                            if (_is_retry(rc)) return 0 ;                      // error is external, no real action
+	EbpfScEntry descr     = _get_descr(ev)                        ; if (!descr       ) return 0 ;                                  // syscall accesses no file names
+	/**/                                                            if (_is_retry(rc)) return 0 ;                                  // error is external, no real action
 	uint8_t     sc_kind   = EBPF_SCE_KIND (descr)                 ;
 	uint8_t     arg_dfd1  = EBPF_SCE_DFD1 (descr)                 ;
 	uint8_t     arg_path1 = EBPF_SCE_PATH1(descr)                 ;
@@ -1114,23 +1122,23 @@ int BPF_PROG( on_sys_exit , struct pt_regs* regs , long rc ) {
 			} goto Emit ;
 			case EBPF_SC_STAT :
 				/**/                                                          ev->hdr.kind   = EBPF_READ       ;
-				if      (!_statx_is_read (get_arg(args,arg_mask,-1/*dflt*/))) ev->hdr.flags |= EBPF_F_DEP_STAT ;       // if a mask is provided, it is a statx call
-				else if (!_access_is_read(get_arg(args,arg_mod ,-1/*.   */))) ev->hdr.flags |= EBPF_F_DEP_STAT ;       // if a mod is provided, it is a access call
-				else                                                          ev->hdr.flags |= EBPF_F_DEP_ALL  ;       // else, it is a stat call and size is accessible
+				if      (!_statx_is_read (get_arg(args,arg_mask,-1/*dflt*/))) ev->hdr.flags |= EBPF_F_DEP_STAT ;                   // if a mask is provided, it is a statx call
+				else if (!_access_is_read(get_arg(args,arg_mod ,-1/*.   */))) ev->hdr.flags |= EBPF_F_DEP_STAT ;                   // if a mod is provided, it is a access call
+				else                                                          ev->hdr.flags |= EBPF_F_DEP_ALL  ;                   // else, it is a stat call and size is accessible
 			break ;
 			case EBPF_SC_MKNOD :
-				switch (get_arg(args,arg_mod,S_IFLNK)) {                                                               // if no arg_mod, it's a symlink
+				switch (get_arg(args,arg_mod,S_IFLNK)) {                                                                           // if no arg_mod, it's a symlink
 					case S_IFREG :
 					case S_IFLNK : ev->hdr.kind = EBPF_WRITE ; break ;
-					default      : ev->hdr.kind = EBPF_READ  ;                                                         // no managed file is created
+					default      : ev->hdr.kind = EBPF_READ  ;                                                                     // no managed file is created
 				}
-				ev->hdr.flags |= EBPF_F_DEP_STAT ;                                                                     // sensitive to file existence (i.e. must not pre-exist)
+				ev->hdr.flags |= EBPF_F_DEP_STAT ;                                                                                 // sensitive to file existence (i.e. must not pre-exist)
 			break ;
 			case EBPF_SC_UNLINK :
 				if ( flags & AT_REMOVEDIR )   ev->hdr.kind = EBPF_READ   ;
 				else                        { ev->hdr.kind = EBPF_UNLINK ; ev->hdr.flags |= EBPF_F_DEP_STAT ; }
 			break ;
-			default : _panic(tv,"bad syscall kind" ) ; return 0 ;                                                      // defensive
+			default : _panic(tv,"bad syscall kind" ) ; return 0 ;                                                                  // defensive
 		}
 		switch (no_follow) {
 			case EBPF_SC_MAY_NO_FOLLOW : no_follow = (flags&AT_SYMLINK_NOFOLLOW)!=0 ; break ;
@@ -1172,7 +1180,7 @@ struct delayed_filename___v70 {
 #define MK_ACCESS( typ , sfx , field ) \
 struct io_##typ##___old_##sfx { struct filename*              field ; } __attribute__((preserve_access_index)) ;                                                               \
 struct io_##typ##___v70_##sfx { struct delayed_filename___v70 field ; } __attribute__((preserve_access_index)) ;                                                               \
-static __always_inline const char* _io_get_path_##typ##_##sfx(struct io_##typ* req) {                                                                                           \
+static __always_inline const char* _io_get_path_##typ##_##sfx(struct io_##typ* req) {                                                                                          \
 	if      (HAS_FIELD(io_##typ##___v70_##sfx,field.__incomplete_filename)) return BPF_CORE_READ( (struct io_##typ##___v70_##sfx*)req , field.__incomplete_filename , name ) ; \
 	else if (HAS_FIELD(io_##typ##___old_##sfx,field                      )) return BPF_CORE_READ( (struct io_##typ##___old_##sfx*)req , field                       , name ) ; \
 	else                                                                    return 0                                                                                         ; \
@@ -1219,6 +1227,7 @@ static __always_inline const char* _io_get_path_##typ##_##sfx(struct io_##typ* r
 		_emit( t , tv , rc , expect_exist ) ;                                                                                        \
 		return 0 ;                                                                                                                   \
 	}                                                                                                                                \
+	/* 2 identical hooks are attached to fight recursion_misses */                                                                   \
 	SEC("fexit/io_"#name) int BPF_PROG( on_io_##name##_exit1 , struct io_kiocb* req_ ) { return _do_io_##name##_exit(req_) ; }       \
 	SEC("fexit/io_"#name) int BPF_PROG( on_io_##name##_exit2 , struct io_kiocb* req_ ) { return _do_io_##name##_exit(req_) ; }
 #define IO_DO_AT1( name , typ , file_field , kind_expr , active_flags_expr , inactive_flags_expr ,                   dfd_field  , no_follow_expr , active_expr ) \
@@ -1281,10 +1290,6 @@ _IO_DO1          ( name , typ , file_field , kind_expr , active_flags_expr , ina
 	IO_DO_AT1( statx      , statx  , filename , EBPF_READ   , EBPF_F_DEP_ALL     , EBPF_F_DEP_STAT  , dfd     , BCR(req,flags)&AT_SYMLINK_NOFOLLOW , _statx_is_read (BCR(req,mask)) )
 	IO_DO_AT1( symlinkat  , link   , newpath  , EBPF_WRITE  , EBPF_F_DEP_STAT    , 0                , new_dfd , true                               , true                           )
 	IO_DO_AT1( unlinkat   , unlink , filename , EBPF_UNLINK , EBPF_F_DEP_STAT    , 0                , dfd     , true                               , !(BCR(req,flags)&AT_REMOVEDIR) )
-#if HAS_IO_URING_ACCESS
-	IO_DO_AT1( faccessat  , ...    , filename , EBPF_READ   , EBPF_F_DEP_ALL     , EBPF_F_DEP_STAT  , dfd     , false                              , _access_is_read(BCR(req,mod )) )
-	IO_DO_AT1( faccessat2 , ...    , filename , EBPF_READ   , EBPF_F_DEP_ALL     , EBPF_F_DEP_STAT  , dfd     , BCR(req,flags)&AT_SYMLINK_NOFOLLOW , _access_is_read(BCR(req,mod )) )
-#endif
 #if HAS_IO_URING_XATTR
 	IO_DO1   ( getxattr   , xattr  , filename , EBPF_READ   , EBPF_F_DEP_STAT    , 0                ,           true                               , true                           )
 	IO_DO1   ( setxattr   , xattr  , filename , EBPF_READ   , EBPF_F_DEP_STAT    , 0                ,           true                               , true                           )

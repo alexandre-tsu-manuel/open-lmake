@@ -78,7 +78,6 @@ X gather stdout/stderr from running job_exec when lshow -o/-e
 * ROBUSTNESS & MAINTENABILITY (fragile/difficult to read or maintain as long as not implemented)
 ****************************************************************************************************
 
-* unify ebpf syscall list and syscall table for ptrace/seccomp
 * ensure SGE job are actually removed from queue when job is done
 	- and call qdel if not
 ! improve address resolution
@@ -100,6 +99,7 @@ X gather stdout/stderr from running job_exec when lshow -o/-e
 	- while suspended, consider resources to be freed
 	- send a signal to job such as 28 (SIGWINCH) which is normally ignored so it can free expensive resources such as licences
 	- then resume participates to allocation competition
+? unify ebpf syscall list and syscall table for ptrace/seccomp
 ? manage pcre timeout
 	- call match_limit
 	- complex : need to set up a context

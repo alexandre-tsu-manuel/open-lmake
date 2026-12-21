@@ -467,15 +467,7 @@ else
 fi
 
 #
-# IO_URING (HAS_IO_URING_XATTR+HAS_IO_URING_ACCESS)
-#
-cat <<"EOF" >io_uring_access.cc
-	#include <linux/io_uring.h>
-	int main() {
-		return IORING_OP_FACCESSAT2 ;
-	}
-EOF
-HAS_IO_URING_ACCESS=$(ok cc -std=$CXX_STD -o /dev/null io_uring_access.cc )
+# IO_URING (HAS_IO_URING_XATTR)
 #
 cat <<"EOF" >io_uring_xattr.cc
 	#include <linux/io_uring.h>
@@ -852,7 +844,6 @@ cat >$H_FILE <<-EOF
 	#define HAS_ACL                     $HAS_ACL
 	#define HAS_EBPF                    $HAS_EBPF
 	#define HAS_CLOSE_RANGE             $HAS_CLOSE_RANGE
-	#define HAS_IO_URING_ACCESS         $HAS_IO_URING_ACCESS
 	#define HAS_IO_URING_XATTR          $HAS_IO_URING_XATTR
 	#define HAS_LD_AUDIT                $HAS_LD_AUDIT
 	#define HAS_MOVE_MOUNT              $HAS_MOVE_MOUNT

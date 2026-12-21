@@ -284,13 +284,15 @@ void AutodepEbpf::connect() {
 		} ;
 		ebpfd.spawn() ;
 		::string reply = ebpfd.stdout.read() ;
+		if (!reply         ) throw cat("no ebpf daemon reply"      ) ;
+		if (reply.size()!=1) throw cat("ebpf daemon error : ",reply) ;
 		switch (reply[0]) {
 			case '0' : ebpfd.wait     () ; break                                             ; // daemon is already running, wait for this new one that will terminate shortly
 			case '1' : ebpfd.mk_daemon() ; break                                             ; // daemon has started       , let it live its daemon life
 			default  : ebpfd.wait     () ; throw cat("malformed ebpf daemon reply : ",reply) ;
 		}
 	}
-	throw "cannot connect to nor launch daemon"s ;
+	throw "cannot connect to nor launch ebpf daemon"s ;
 }
 
 void AutodepEbpf::init(Gather& gather) {
@@ -329,7 +331,7 @@ void AutodepEbpf::init(Gather& gather) {
 	if (ade.mount_chroot_ok) ring_buf.magic_flags |= EBPF_MAGIC_F_FORBIDDEN_OK ;
 	ring_buf.init() ;
 	EbpfRootInfo ext_root_info { .root_id=+EBPF_ROOT_ID_EXTERN , .is_overlay=false , .has_sub=false } ;
-	/**/                                       RingBufBase::s_add_root( ext_root_info , ade.repo_root_s+PrivateAdminDirS , false         ) ;
-	/**/                                       RingBufBase::s_add_root( ext_root_info , ade.tmp_dir_s                    , false         ) ;  // if within repo
-	for( auto const& [sd_s,ri] : abs_roots_s ) RingBufBase::s_add_root( ri.root_info  , sd_s                             , ri.add_uphill ) ;
+	/**/                                       ring_buf.add_root( ext_root_info , ade.repo_root_s+PrivateAdminDirS , false         ) ;
+	/**/                                       ring_buf.add_root( ext_root_info , ade.tmp_dir_s                    , false         ) ;  // if within repo
+	for( auto const& [sd_s,ri] : abs_roots_s ) ring_buf.add_root( ri.root_info  , sd_s                             , ri.add_uphill ) ;
 }

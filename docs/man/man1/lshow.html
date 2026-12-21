@@ -1,5 +1,5 @@
 <!-- Creator     : groff version 1.23.0 -->
-<!-- CreationDate: Sun Nov 29 13:36:54 2026 -->
+<!-- CreationDate: Sun Dec 20 19:12:15 2026 -->
 <!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN"
 "http://www.w3.org/TR/html4/loose.dtd">
 <html>
@@ -274,11 +274,16 @@ output.</p>
 <b>--video</b>=<i>mode</i></p>
 
 <p style="margin-left:18%;">Explicitly ask for a video mode
-instead of interrogating connected terminal. If mode starts
-with <b>l</b> or <b>L</b>, light video mode (black on white)
-is assumed. If it starts with <b>d</b> or <b>D</b>, dark
-video mode (white on black) is assumed. Else output is not
-colorized. video mode has an impact on generated colors as
+instead of interrogating connected terminal. <i>mode</i> is
+case insensitive). If <i>mode</i> contains <b>dark</b>,
+video is dark. Else if <i>mode</i> contains <b>light</b>,
+video is light. Else if <i>mode</i> contains <b>file</b>,
+colors are disabled. Else terminal is interrogated and if
+recognized, color theme is adequately chosen. Further, if
+I(_mode) contains <b>no-title</b>, titles are disabled. Else
+if I(_mode) contains <b>title</b>, titles are forced active.
+By default, titles are present as soon as colors are
+enabled. video mode has an impact on generated colors as
 nice looking colors are not the same in each case.</p>
 
 <h2>SUB-COMMANDS

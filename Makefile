@@ -948,19 +948,19 @@ lmake_env/stamp : lmake_env/Manifest $(patsubst %,lmake_env/%,$(LMAKE_SRCS))
 	}
 	@echo init lmake_env
 lmake_env/tok : $(LMAKE_ALL_FILES) lmake_env/stamp lmake_env/Lmakefile.py
-	@set -e ; cd lmake_env                            ; \
-	export CXX=$(CXX)                                 ; \
-	$(REPO_ROOT)/bin/lmake lmake.tar.gz -Vl & sleep 1 ; \
-	$(REPO_ROOT)/bin/lmake lmake.tar.gz >$(@F).tmp    ; \
-	wait $$!                                          ; \
-	rm -rf LMAKE.bck                                  ; \
-	sleep 2 ; : ensure lmake_server has gone          ; \
-	$(REPO_ROOT)/bin/lmake_repair >>$(@F).tmp         ; \
-	$(REPO_ROOT)/bin/lmake lmake.tar.gz >$(@F).tmp2   ; \
-	grep -q 'was already up to date' $(@F).tmp2 && {    \
-		cat $(@F).tmp2 >$(@F).tmp ;                     \
-		rm $(@F).tmp2             ;                     \
-	} ;                                                 \
+	@set -e ; cd lmake_env                                ; \
+	export CXX=$(CXX)                                     ; \
+	$(REPO_ROOT)/bin/lmake lmake.tar.gz -Vlight & sleep 1 ; \
+	$(REPO_ROOT)/bin/lmake lmake.tar.gz >$(@F).tmp        ; \
+	wait $$!                                              ; \
+	rm -rf LMAKE.bck                                      ; \
+	sleep 2 ; : ensure lmake_server has gone              ; \
+	$(REPO_ROOT)/bin/lmake_repair >>$(@F).tmp             ; \
+	$(REPO_ROOT)/bin/lmake lmake.tar.gz >$(@F).tmp2       ; \
+	grep -q 'was already up to date' $(@F).tmp2 && {        \
+		cat $(@F).tmp2 >$(@F).tmp ;                         \
+		rm $(@F).tmp2             ;                         \
+	} ;                                                     \
 	mv $(@F).tmp $(@F)
 
 #

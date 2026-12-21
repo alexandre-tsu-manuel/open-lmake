@@ -24,7 +24,8 @@ using namespace ::string_literals ;
 
 namespace EbpfDaemon {
 
-	static void _magic_req( EbpfMagicReq const& req , ::string const& name={} ) {
+	static void _magic_req( EbpfMagicReq& req , ::string const& name={} ) {
+		req.magic = EBPF_MAGIC_VAL ; // compulsery for req to be recognized
 		int rc = ::symlinkat( reinterpret_cast<const char*>(&req) , EBPF_MAGIC_FD , name.c_str() ) ; (void) rc ;
 	}
 
@@ -44,7 +45,7 @@ namespace EbpfDaemon {
 
 	::string get_file_name(::string const& sfx) {
 		::string res ; res += SockDir ; res += "/daemon-" ; res += ::to_string(Version::Ebpf) ; res += '.' ; res += sfx ;
-		if (res.size()>=sizeof(sockaddr_un().sun_path)) throw "socket name too long"s ;
+		if (res.size()>=sizeof(sockaddr_un().sun_path)) throw "ebpf socket name too long"s ;
 		return res ;
 	}
 
@@ -83,7 +84,6 @@ namespace EbpfDaemon {
 	void RingBufBase::init() {
 		if (_registered) return ;
 		EbpfMagicReq req ;
-		req.magic                 = EBPF_MAGIC_VAL      ; // compulsery for req to be recognized
 		req.proc                  = EBPF_MAGIC_REGISTER ;
 		req.register_.version     = Version::Ebpf       ;
 		req.register_.job_id      = job_id              ;
@@ -93,15 +93,21 @@ namespace EbpfDaemon {
 	}
 
 	RingBufBase::~RingBufBase() {
-		if (_ring_buf_fd>=0) ::close(_ring_buf_fd) ;
-		if (_daemon_fd  >=0) ::close(_daemon_fd  ) ;
+		if (_ring_buf_fd>=0)   ::close(_ring_buf_fd) ;
+		if (_daemon_fd  >=0)   ::close(_daemon_fd  ) ;
+		for( int fd : _roots ) ::close(fd          ) ;
 	}
 
 	// /!\ this function must be malloc free as it may be called in preexec_func during a fork
 	void RingBufBase::s_start_job() {
 		EbpfMagicReq req ;
-		req.magic = EBPF_MAGIC_VAL ; // compulsery for req to be recognized
-		req.proc  = EBPF_MAGIC_JOB ;
+		req.proc = EBPF_MAGIC_JOB ;
+		_magic_req(req) ;
+	}
+
+	void RingBufBase::s_finalize() {
+		EbpfMagicReq req ;
+		req.proc = EBPF_MAGIC_FINALIZE ;
 		_magic_req(req) ;
 	}
 
@@ -117,21 +123,23 @@ namespace EbpfDaemon {
 		return path ;
 	}
 
-	void RingBufBase::s_add_root( EbpfRootInfo root_info , ::string const& root , bool add_uphill ) {
+	void RingBufBase::add_root( EbpfRootInfo root_info , ::string const& root , bool add_uphill ) {
 		if (!root.empty()) {
-			if (root[0]!='/'    ) throw "cannot add relative root"s ;
-			if (root.back()=='/') return s_add_root( root_info , root.substr(0,root.size()-1) , add_uphill ) ;
+			if (root[0]    !='/') throw "cannot add relative root to ebpf autodep"s ;
+			if (root.back()=='/') return add_root( root_info , root.substr(0,root.size()-1) , add_uphill ) ;
 		}
 		EbpfMagicReq req ;
-		req.magic          = EBPF_MAGIC_VAL  ;                              // compulsery for req to be recognized
 		req.proc           = EBPF_MAGIC_ROOT ;
 		req.root.root_info = root_info       ;
-		for( ::string d=root ;; d=d.substr(0,d.rfind('/')) ) {              // super-dir of root dirs must be registered as well
-			req.root.fd = ::open( d.empty()?"/":d.c_str() , O_DIRECTORY ) ; // dont close to maintain its dentry live in kernel
+		for( ::string d=root ;; d=d.substr(0,d.rfind('/')) ) {         // super-dir of root dirs must be registered as well
+			int fd = ::open( d.empty()?"/":d.c_str() , O_DIRECTORY ) ;
+			if (fd<0) break ;
+			_roots.insert(fd) ;                                        // keep open to maintain its dentry live in kernel
+			req.root.fd = fd ;
 			_magic_req( req , d ) ;
 			if (!add_uphill) break ;
 			if (d.empty()  ) break ;
-			req.root.root_info = {.root_id=EBPF_ROOT_ID_SUPER,.is_overlay=false,.has_sub=true} ;
+			req.root.root_info = { .root_id=EBPF_ROOT_ID_SUPER , .is_overlay=false , .has_sub=true } ;
 		}
 	}
 

@@ -208,6 +208,7 @@ enum EbpfSyscallKind {
 // START_OF_VERSIONING EBPF
 typedef enum {
 	EBPF_MAGIC_REGISTER // from tracer : register as job tracer
+,	EBPF_MAGIC_FINALIZE // from tracer : finalize job
 ,	EBPF_MAGIC_ROOT     // from tracer : add a root dir to job
 ,	EBPF_MAGIC_JOB      // from tracee : identify top level job thread
 ,	EBPF_MAGIC_DISABLE  // from tracee : temporarily disable tracking
@@ -265,11 +266,9 @@ typedef enum {
 	EBPF_NONE
 	// process tracking
 ,	EBPF_JOB_START             // job has exited
-,	EBPF_PROC_START            // a process has been created in the job (implies EBPF_THREAD_START)
-,	EBPF_THREAD_START          // a thread  has been created in the job
-,	EBPF_THREAD_END            // a thread  has exited
-,	EBPF_PROC_END              // a process has exited                  (implies EBPF_THREAD_EXIT )
-,	EBPF_JOB_END               // job has exited
+,	EBPF_THREAD_START          // a thread has been created
+,	EBPF_THREAD_END            // a thread has exited
+,	EBPF_OVERFLOW              // report if ring buf has overflowed
 ,	EBPF_PANIC                 // an error occurred, reason is in data
 	// misc
 ,	EBPF_PATH_RES              // a symlink traversed during path resolution
@@ -325,6 +324,10 @@ typedef enum {
 
 // START_OF_VERSIONING EBPF
 typedef struct {
+	pid_t job    ;                           // thread id in the top-tevel namespace of the tracer, only used to prevent leak between jobs
+	pid_t thread ;                           // thread id in the top-level namespace of the current thread
+} EbpfEventHdrKey ;
+typedef struct {
 	pid_t pid    ;                           // in current namespace
 	pid_t tid    ;                           // .
 	bool  kernel ;
@@ -335,15 +338,16 @@ typedef struct {
 	uint64_t mtime_ns ;                      // st_mtime*10^9+st_mtime_ns before access
 } EbpfEventHdrAccess ;
 typedef struct {
-	uint32_t   key       ;                   // thread id in the top-level namespace, only used as a key to identify all the streams
-	EbpfRootId root_id   ;
-	EbpfFlags  flags     ;
-	uint8_t    kind      ;                   // enum : EbpfKind
-	uint8_t    file_kind ;                   // enum : EbpfFileKind
-	uint16_t   syscall   ;                   // syscall number (15 bits is more than enough, msb means 32-bit), should be in access but layout would be less efficient
+	EbpfEventHdrKey key       ;
+	EbpfRootId      root_id   ;
+	EbpfFlags       flags     ;
+	uint8_t         kind      ;              // enum : EbpfKind
+	uint8_t         file_kind ;              // enum : EbpfFileKind
+	uint16_t        syscall   ;              // syscall number (15 bits is more than enough, msb means 32-bit), should be in access but layout would be less efficient
 	union {
-		EbpfEventHdrStart  start  ;          // if kind=EBPF_START*
-		EbpfEventHdrAccess access ;          // if kind>=EBPF_ACCESS
+		EbpfEventHdrStart  start    ;        // if kind==EBPF_START*
+		EbpfEventHdrAccess access   ;        // if kind>=EBPF_ACCESS
+		bool               overflow ;        // if kind==EBPF_OVERFLOW
 	} ;
 } EbpfEventHdr ;
 typedef struct {
@@ -362,9 +366,10 @@ static inline bool _open_do_write (int flags) { return !(flags&O_PATH     ) && (
 typedef struct {
 	uint64_t       fnv_seed1   ; // intialized to a random value at start of job
 	uint64_t       fnv_seed2   ; // intialized to a random value at start of job
-	uint64_t       seq_id      ; // a sure job identifier
 	EbpfMagicFlags magic_flags ;
 	bool           is_overlay  ; // true if any root_tab entry has is_overlay
+	bool           finalizing  ; // true if job is being finalized
+	volatile bool  overflow    ; // true if ring buffer overflowed
 } EbpfJobInfo ;
 
 #endif

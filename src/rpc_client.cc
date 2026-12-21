@@ -5,17 +5,26 @@
 
 #include "rpc_client.hh"
 
-void ReqOptions::operator>>(::string& os) const {                    // START_OF_NO_COV
-	First first ;
-	/**/                       os << "ReqOptions("                 ;
-	if      (+startup_dir_s  ) os << first("",",")<<startup_dir_s  ;
-	if      ( dark_video==Yes) os << first("",",")<<"dark_video"   ;
-	else if ( dark_video==No ) os << first("",",")<<"light_video"  ;
-	if      (+key            ) os << first("",",")<<key            ;
-	if      (+mark           ) os << first("",",")<<mark           ;
-	if      (+flags          ) os << first("",",")<<flags          ;
-	/**/                       os << ')'                           ;
-}                                                                    // END_OF_NO_COV
+void VideoMode::operator>>(::string& os) const {
+	switch (dark) {
+		case No    : os << "light" ; break ;
+		case Maybe : os << "file"  ; break ;
+		case Yes   : os << "dark"  ; break ;
+	}
+	os << '-' ;
+	if (title) os << "title"    ;
+	else       os << "no-title" ;
+}
+
+void ReqOptions::operator>>(::string& os) const {       // START_OF_NO_COV
+	/**/                os << "ReqOptions("           ;
+	if (+startup_dir_s) os <<      startup_dir_s<<',' ;
+	/**/                os <<      video_mode         ;
+	if (+key          ) os << ','<<key                ;
+	if (+mark         ) os << ','<<mark               ;
+	if (+flags        ) os << ','<<flags              ;
+	/**/                os << ')'                     ;
+}                                                       // END_OF_NO_COV
 
 void ReqRpcReq::operator>>(::string& os) const {                 // START_OF_NO_COV
 	/**/                        os << "ReqRpcReq("<<proc       ;

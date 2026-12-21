@@ -86,9 +86,14 @@ define(`ClientOptions',`
 	ifelse(`$2',color,`
 		Item(B_(-V) I_(mode),B_(--video)=I_(mode))
 		Explicitly ask for a video mode instead of interrogating connected terminal.
-		If mode starts with B_(l) or B_(L), light video mode (black on white) is assumed.
-		If it starts with B_(d) or B_(D), dark video mode (white on black) is assumed.
-		Else output is not colorized.
+		I_(mode) is case insensitive).
+		If I_(mode) contains B_(dark), video is dark.
+		Else if I_(mode) contains B_(light), video is light.
+		Else if I_(mode) contains B_(file), colors are disabled.
+		Else terminal is interrogated and if recognized, color theme is adequately chosen.
+		Further, if I(_mode) contains B_(no-title), titles are disabled.
+		Else if I(_mode) contains B_(title), titles are forced active.
+		By default, titles are present as soon as colors are enabled.
 		video mode has an impact on generated colors as nice looking colors are not the same in each case.
 	')
 ')

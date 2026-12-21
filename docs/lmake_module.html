@@ -178,9 +178,18 @@ For example, some default values may be modified and if they are used before thi
 <p>Variable values actually used in <code>Lmakefile.py</code> are considered as deps for this process and it is rerun if the actual environment is modified in subsequent <code>lmake</code> commands.</p>
 <h3 id="version"><a class="header" href="#version"><code>version</code></a></h3>
 <p>This variable holds the native version of open-lmake.
-It is a tuple formed with a <code>str</code> (the major version) and a <code>int</code> (the minor version).</p>
-<p>Upon new releases of open-lmake, the major version is a tag of the form YY.MM providing the year and month of publication if it is not backward compatible.
-Else the minor version is increased if the interface is modified (i.e. new features are supported).
+It is a dict formed with:</p>
+<ul>
+<li><code>major</code> : the major verison of the server</li>
+<li><code>tag</code>   : the minor version of the server</li>
+<li><code>cache</code> : the version of the cache (open-lmake can communicate with a cache as long as versions match)</li>
+<li><code>codec</code> : the version of the codec (open-lmake can address shared codec dirs as long as versions match)</li>
+<li><code>ebpf</code>  : if compiled in, the version of the ebpf daemon open-lmake will communicate with (one ebpf exists for each version)</li>
+<li><code>job</code>   : the version of the job baby-sitter (<code>job_exec</code>) (open-lmake can communicate with remote job execution as long as versions match)</li>
+<li><code>repo</code>  : the version of the repo book-keeping (open-lmake can handle a pre-existing repo as long as version match)</li>
+</ul>
+<p>Upon new releases of open-lmake, the major version is of the form YY.MM providing the year and month of publication if it is not backward compatible.
+Else the minor version is increased at each release.
 Hence, the check is that major versions must match equal and the actual minor version must be at least the expected minor version.</p>
 <h3 id="class-pdict"><a class="header" href="#class-pdict"><code>class pdict</code></a></h3>
 <p>This class is a dict in which attribute accesses are mapped to item accesses.
@@ -206,7 +215,7 @@ the dirs of previous deps actually exist if such deps are not read (e.g. when us
 and if a process is launched shortly after (typically by calling <code>subprocess.run</code> or <code>os.system</code>),
 it may be that said process does not see the signal.
 This is due to a race condition in I(python) when said process is just starting.</p>
-<p>This may be annoying if said process was supposed to do some clean up or if it is very long.
+<p>This may be annoying if said process was supposed to do some cleanup or if it is very long.
 The solution in this case is to pass <code>sync=True</code>.
 This has a small cost in the general case where deps are actually up-to-date, but provides a reliable way to kill the job as <code>check_deps</code> will still be running when the signal fires up.</p>
 <p>Notes:</p>

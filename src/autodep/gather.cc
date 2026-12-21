@@ -891,31 +891,29 @@ Status Gather::_exec_child() {
 				#endif
 				case Kind::ChildEnd   :
 					{	int ws = _child.wait(true/*no_hang*/) ;
-						if (+_child) break ;                                                // child is not dead, it was stopped or continued, ignore
+						if (+_child) break ;                                                 // child is not dead, it was stopped or continued, ignore
 						wstatus = ws ;
 					}
 					epoll.del_pid(_child.pid) ;
 					#if HAS_EBPF
 						if (+_ebpf_tracer) {
-							bool done = true ;
-							try                       { done = _ebpf_tracer.consume() ; }
-							catch (::string const& e) { panic( New , e ) ;              }
-							if (!done) panic( New , "ebpf queue overflow" ) ;               // ebpf reporting should be complete (after having been flushed) once child is ended
+							try                       { _ebpf_tracer.finalize() ; }
+							catch (::string const& e) { panic( New , e )        ; }
 							epoll.del( false/*write*/ , _ebpf_tracer.epoll_fd() ) ;
 						}
 					#endif
 					goto ChildEnd ;
 				case Kind::ChildEndFd :
-					{ int cnt=::read(fd,&::ref(char()),1) ; SWEAR(cnt==1,cnt) ; }           // flush fd
-					_child.waited() ;                                                       // wstatus is already set, _child was waited for
+					{ int cnt=::read(fd,&::ref(char()),1) ; SWEAR(cnt==1,cnt) ; }            // flush fd
+					_child.waited() ;                                                        // wstatus is already set, _child was waited for
 					epoll.del(false/*write*/,fd) ;
 				ChildEnd :
 					trace(kind,fd,_child.pid,wstatus) ;
-					SWEAR_PROD( !WIFSTOPPED(wstatus) , kind,wstatus,_child.pid ) ;          // child must have ended if we are here
+					SWEAR_PROD( !WIFSTOPPED(wstatus) , kind,wstatus,_child.pid ) ;           // child must have ended if we are here
 					//
 					end_date   = New                                 ;
 					_wait     &= ~Kind::ChildEnd                     ;
-					end_child  = end_date + network_delay + Delay(1) ;                      // wait at most network_delay (+ 1s for our own processing) for reporting & stdout & stderr to settle down
+					end_child  = end_date + network_delay + Delay(1) ;                       // wait at most network_delay (+ 1s for our own processing) for reporting & stdout & stderr to settle down
 					_user_trace( end_date , Comment::EndJob , to_hex(uint16_t(wstatus)) ) ;
 					//
 					if (WIFEXITED(wstatus)) {

@@ -140,20 +140,23 @@ static int _get_log_fd() {
 	return s_log_fd ;
 }
 
+char        _g_log_buf[1024] = {0}     ;
+const char* _g_last_log_msg  = nullptr ;
 void vlog( bool with_errno , bool with_nl , const char* fmt , va_list ap ) {
-	static constexpr size_t N = 1024 ;                                       // buf size
+	static constexpr size_t N = sizeof(_g_log_buf) ;
+	//
 	int     en        = errno ;
 	timeval now_tv    ;         ::gettimeofday(&now_tv,nullptr/*timezone*/)        ;
 	tm      now_tm    ;         ::localtime_r(&now_tv.tv_sec,&now_tm)              ;
 	char    now_s[32] ;         ::strftime(now_s,sizeof(now_s),"%H:%M:%S",&now_tm) ;
-	char    buf  [N ] ;
 	size_t  i         = 0     ;
 	//
-	/**/              i += ::snprintf ( buf+i , N-i , "%s.%03d : ",now_s,int(now_tv.tv_usec/1000) ) ; if (i>=N) return ;
-	/**/              i += ::vsnprintf( buf+i , N-i , fmt         ,ap                             ) ; if (i>=N) return ;
-	if (with_errno) { i += ::snprintf ( buf+i , N-i , " : %s"     ,::strerror(en)                 ) ; if (i>=N) return ; }
-	if (with_nl   ) { i += ::snprintf ( buf+i , N-i , "\n"                                        ) ; if (i>=N) return ; }
-	ssize_t cnt = ::write( _get_log_fd() , buf , i ) ; (void)cnt ;
+	/**/              i               += ::snprintf ( _g_log_buf+i , N-i , "%s.%03d : ",now_s,int(now_tv.tv_usec/1000) ) ; if (i>=N) return ;
+	/**/              _g_last_log_msg  =              _g_log_buf+1                                                       ;
+	/**/              i               += ::vsnprintf( _g_log_buf+i , N-i , fmt         ,ap                             ) ; if (i>=N) return ;
+	if (with_errno) { i               += ::snprintf ( _g_log_buf+i , N-i , " : %s"     ,::strerror(en)                 ) ; if (i>=N) return ; }
+	if (with_nl   ) { i               += ::snprintf ( _g_log_buf+i , N-i , "\n"                                        ) ; if (i>=N) return ; }
+	ssize_t cnt = ::write( _get_log_fd() , _g_log_buf , i ) ; (void)cnt ;
 }
 
 void reset_log() {
@@ -171,7 +174,7 @@ inline void log_errno( const char* fmt , ... ) { va_list ap ; va_start(ap,fmt) ;
 static void _raise_limits() {
 	struct rlimit old_rl = {} ;
 	// open files
-	rlim_t n_open_files = 100+_g_skel->rodata->NJobs*3 ; // 100 : overhead when loading ebpf filter, 3 : ring buf + root_tab + client socket ;
+	rlim_t n_open_files = 100+_g_skel->rodata->NJobs*3 ; // 200 : overhead when loading ebpf filter (actually ~140), 3 : ring buf + root_tab + client socket ;
 	if (::getrlimit(RLIMIT_NOFILE,&old_rl)!=0) {
 		log_errno("cannot get max number of open files") ;
 		return ;
@@ -485,7 +488,8 @@ int main( int argc , char* argv[] ) {
 		Start start ;
 		if (start.already_running) {
 			log("daemon already running") ;
-			::printf("0\n") ;                                                                                                                // report another daemon is up and running
+			::write(1/*fd*/,"0",1/*count*/) ;                                                                                                // report another daemon is up and running
+			::fclose(stdout) ;                                                                                                               // .
 			return 0 ;
 		}
 		reset_log() ;
@@ -499,16 +503,16 @@ int main( int argc , char* argv[] ) {
 		const char*        master_sock_c = master_sock.c_str() ;
 		struct sockaddr_un addr          = {}                  ; addr.sun_family = AF_UNIX ; ::strncpy( addr.sun_path , master_sock_c , sizeof(addr.sun_path)-1 ) ;
 		//
-		int master_fd = ::socket( AF_UNIX , SOCK_STREAM|SOCK_CLOEXEC , 0/*protocol*/ ) ; if (master_fd<0) { log_errno("cannot create socket") ; return 1 ; }
+		int master_fd = ::socket( AF_UNIX , SOCK_STREAM|SOCK_CLOEXEC , 0/*protocol*/ ) ; if (master_fd<0) { log_errno("cannot create socket") ; goto Err ; }
 		//
 		/**/::unlink( master_sock_c                                    )     ;                                                               // best effort
-		if (::bind  ( master_fd , (struct sockaddr*)&addr,sizeof(addr) )!=0) { log_errno("cannot bind %s"     ,master_sock_c) ; return 1 ; }
+		if (::bind  ( master_fd , (struct sockaddr*)&addr,sizeof(addr) )!=0) { log_errno("cannot bind %s"     ,master_sock_c) ; goto Err ; }
 		/**/::chmod ( master_sock_c , 0666                             )     ;                                                               // best effort, allow unprivileged jobs
-		if (::listen( master_fd , 64                                   )!=0) { log_errno("cannot listen on %s",master_sock_c) ; return 1 ; }
+		if (::listen( master_fd , 64                                   )!=0) { log_errno("cannot listen on %s",master_sock_c) ; goto Err ; }
 		log("listening on %s",master_sock_c) ;
 		start.started() ;
 		if (_g_for_lmake) {
-			::printf("1\n")  ;                                       // report we are up and running
+			::write(1/*fd*/,"1",1/*count*/) ;                        // report we are up and running
 			::fclose(stdout) ;                                       // .
 		}
 		//
@@ -561,10 +565,13 @@ int main( int argc , char* argv[] ) {
 			events.resize(events_sz) ;
 		}
 	}
-	catch (::string    const& e) { log("daemon error : %s",e.c_str()) ; return 1 ; }
-	catch (::exception const& e) { log("daemon error : %s",e.what() ) ; return 1 ; }
+	catch (::string    const& e) { log("daemon error : %s",e.c_str()) ; goto Err ; }
+	catch (::exception const& e) { log("daemon error : %s",e.what() ) ; goto Err ; }
 	log("done") ;
 	return 0 ;
+Err :
+	if (_g_for_lmake) ::write( 1/*fd*/ , _g_last_log_msg , strlen(_g_last_log_msg) ) ;
+	return 1 ;
 }
 
 //
@@ -765,11 +772,8 @@ Consumer tracee(::string dir_name={}) {
 		if (work) uring.submit( IORING_OP_RENAMEAT  , dfd,"g2"            , dfd         , "g3"                                                     ) ; else res.n_solved += 2 ;
 		if (work) uring.submit( IORING_OP_UNLINKAT  , dfd,"g3"                                                                                     ) ; else res.n_solved += 1 ;
 		if (work) uring.submit( IORING_OP_OPENAT    , dfd,"io_uring_done" , 0           , 0                             , O_WRONLY|O_CREAT|O_TRUNC ) ; else res.n_solved += 1 ;
-		#if HAS_IO_URING_ACCESS
-			if (work) uring.submit( IORING_OP_FACCESSAT2 , dfd,"g" , X_OK ) ; else res.n_solved += 1 ;
-		#endif
 		#if HAS_IO_URING_XATTR //!                                                            flags
-			if (work) uring.submit( IORING_OP_SETXATTR , AT_FDCWD,"user.name" , sizeof(v) , v , 0  , abs_g_c ) ; else res.n_solved += 1 ;
+			if (work) uring.submit( IORING_OP_SETXATTR , AT_FDCWD,"user.name" , sizeof(v) , v ,  0 , abs_g_c ) ; else res.n_solved += 1 ;
 			if (work) uring.submit( IORING_OP_GETXATTR , AT_FDCWD,"user.name" , sizeof(v) , v , -1 , abs_g_c ) ; else res.n_solved += 1 ;
 		#endif
 		//
@@ -793,26 +797,29 @@ void self_test() {
 		//
 		::filesystem::remove_all( dir_name                ) ;
 		::mkdir                 ( dir_name.c_str() , 0777 ) ;
-		RingBufBase::s_add_root( {.root_id=EBPF_ROOT_ID_REPO,.is_overlay=false,.has_sub=false} , dir_name , true/*add_uphill*/ ) ;
+		ring_buf.add_root( {.root_id=EBPF_ROOT_ID_REPO,.is_overlay=false,.has_sub=false} , dir_name , true/*add_uphill*/ ) ;
 		//
-		if ( pid_t child=fork() ; !child ) {                                               // in child
+		if ( pid_t child=::fork() ; !child ) {                                             // in child
 			try                       { tracee(dir_name) ;                            }
 			catch (::string const& e) { log("from tracee : %s",e.c_str()) ; exit(1) ; }
 			::exit(0) ;
 		} else {                                                                           // in parent
 			if (child<0) throw "cannot spawn tracee"s ;
 			//
-			int           fd    = ::epoll_create1(EPOLL_CLOEXEC)                                 ;
+			int           pfd   = (int)syscall( SYS_pidfd_open , child , 0/*flags*/ )            ; if (pfd<0) throw "cannot watch tracee"s      ;
+			int           fd    = ::epoll_create1(EPOLL_CLOEXEC)                                 ; if (fd <0) throw "cannot create epoll"s      ;
 			::epoll_event event { .events=EPOLLIN , .data={} }                                   ;
-			int           rc    = ::epoll_ctl( fd , EPOLL_CTL_ADD , ring_buf.epoll_fd , &event ) ; if (rc!=0) throw "cannot epoll"s ;
+			int           rc    = ::epoll_ctl( fd , EPOLL_CTL_ADD , ring_buf.epoll_fd , &event ) ; if (rc!=0) throw "cannot epoll ring buffer"s ;
+			/**/          rc    = ::epoll_ctl( fd , EPOLL_CTL_ADD , pfd               , &event ) ; if (rc!=0) throw "cannot epoll tracee"s      ;
 			//
 			for (;;) {
 				int cnt = ::epoll_wait( fd , &event , 1/*maxevents*/ , 2000/*timeout*/ ) ; // normally takes ~20ms
 				if (cnt< 0            ) throw "cannot epoll : "s+::strerror(errno) ;
 				if (cnt==0            ) throw "timeout"s                           ;
-				if (ring_buf.consume()) break ;
+				ring_buf.consume() ;
+				if ( ::waitpid( child , nullptr/*wstatus*/ , WNOHANG ) > 0 ) break ;
 			}
-			::waitpid( child , nullptr/*wstatus*/ , 0/*options*/ ) ;
+			ring_buf.finalize() ;
 		}
 		Consumer expected = tracee() ;
 		if (ring_buf.consumer.n_panic   !=expected.n_panic   ) throw "bad panic event count : expected "s   +::to_string(expected.n_panic   )+", received "s+::to_string(ring_buf.consumer.n_panic   ) ;
