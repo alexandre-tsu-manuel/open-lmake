@@ -168,10 +168,10 @@ void Child::spawn() {
 //
 
 AutoServerBase::AutoServerBase(NewType) {
-	// SIGCHLD,SIGHUP,SIGINT : to capture it using signalfd
-	// SIGPIPE               : to generate error on write rather than a signal when reading end is dead
+	// SIGCHLD,SIGHUP,SIGINT,SIGTERM : to capture them using signalfd
+	// SIGPIPE                       : to generate error on write rather than a signal when reading end is dead
 	// must be done before any thread is launched so that all threads block the signal
-	block_sigs({SIGCHLD,SIGHUP,SIGINT,SIGPIPE}) ;
+	block_sigs({SIGCHLD,SIGHUP,SIGINT,SIGPIPE,SIGTERM}) ;
 }
 
 static ::pair_s/*fqdn*/<pid_t> _get_mrkr() {
@@ -309,7 +309,7 @@ static int/*rc*/ _pre_exec(void* arg) {
 			return res ;
 		} catch (::string const&) {
 			int wstatus = server.wait() ;
-			if (!wstatus_ok(wstatus)) break ; // retry if not a real error as this is a race between several clients trying to connect to/launch servers
+			if (!wstatus_ok(wstatus)) break ;                                           // retry if not a real error as this is a race between several clients trying to connect to/launch servers
 			now += Delay(0.1) ;
 			now.sleep_until() ;
 		}
@@ -320,7 +320,7 @@ static int/*rc*/ _pre_exec(void* arg) {
 		if ( server_pid && (!server_is_local||sense_process(server_pid)) ) {
 			/**/                  msg << '\t'                                         ;
 			if (!server_is_local) msg << "ssh "<<SockFd::s_host(file_service_str)+' ' ;
-			/**/                  msg << "kill "<<server_pid                          ;
+			/**/                  msg << "kill -9 "<<server_pid                       ; // server does not answer, it may not process other signals
 			/**/                  msg << '\n'                                         ;
 		}
 		msg << "\trm "<<dir_s<<AdminDirS<<"server" ;

@@ -190,6 +190,7 @@ namespace Backends::Local {
 						if ( int rc=::close( stderr_fd              ) ; rc<0 ) ::_exit(+Rc::System) ;
 					}
 				}
+				unblock_sig(SIGTERM) ;                                                                                                 // blocked in server, but job_exec must be killable
 				::execve( cmd_line_[0] , const_cast<char**>(cmd_line_.data()) , const_cast<char**>(_env.get()) ) ;
 				Fd::Stderr.write("cannot exec job_exec\n") ;                                                                           // NO_COV defensive programming
 				::_exit(+Rc::System) ;                                                                                                 // NO_COV defensive programming, in case exec fails

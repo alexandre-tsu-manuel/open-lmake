@@ -254,6 +254,7 @@ namespace Backends::Sge {
 				// /!\ this section must be malloc free as malloc takes a lock that may be held by another thread at the time process is cloned
 				::close(Fd::Stdin ) ;                                                                           // ensure no stdin (defensive programming)
 				::close(Fd::Stdout) ;
+				unblock_sig(SIGTERM) ;                                                                          // blocked in server
 				::execve( cmd_line_[0] , const_cast<char**>(cmd_line_) , const_cast<char**>(_sge_env.get()) ) ;
 				{ [[maybe_unused]] int rc = ::write( 2 , "cannot exec " , 12                     ) ; }          // NO_COV in case exec fails
 				{ [[maybe_unused]] int rc = ::write( 2 , cmd_line_[0]   , ::strlen(cmd_line_[0]) ) ; }          // NO_COV .
@@ -292,6 +293,7 @@ namespace Backends::Sge {
 				::close(Fd::Stdin) ;                                                                            // ensure no stdin (defensive programming)
 				::close(c2p.read ) ;                                                                            // dont touch c2p object as it is shared with parent
 				::close(c2p.write) ;                                                                            // .
+				unblock_sig(SIGTERM) ;                                                                          // blocked in server
 				::execve( cmd_line_[0] , const_cast<char**>(cmd_line_) , const_cast<char**>(_sge_env.get()) ) ;
 				{ [[maybe_unused]] int rc = ::write( 2 , "cannot exec " , 12                     ) ; }          // NO_COV in case exec fails
 				{ [[maybe_unused]] int rc = ::write( 2 , cmd_line_[0]   , ::strlen(cmd_line_[0]) ) ; }          // NO_COV .

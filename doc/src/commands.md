@@ -26,7 +26,8 @@ Although the server has been carefully coded to have a very low start overhead, 
 leads to improved performances by avoiding to relaunch a server for each command.
 In such cases, the server must be run with no argument.
 
-However, if, under a particular cicumstance, the server must be killed, best is to use signal 1 (SIGHUP) or 2 (SIGINT) as this will force the server to smoothly kill all running jobs.
+However, if, under a particular circumstance, the server must be killed, best is to use signal 1 (SIGHUP), 2 (SIGINT) or 15 (SIGTERM, the default of the `kill` command)
+as this will force the server to smoothly kill all running jobs.
 Other signals are not managed and will lead to the server dying abruptly, potentially leaving a lot of running jobs.
 This has no semantic impact as these jobs will be considered out-of-date and will rerun, but may incur a waste of resources.
 

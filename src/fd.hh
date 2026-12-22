@@ -170,6 +170,11 @@ inline bool is_blocked_sig(int sig) {
 }
 inline void block_sigs  (::vector<int> const& sigs) { swear( ::pthread_sigmask( SIG_BLOCK   , &::ref(_mk_sigset(sigs)) , nullptr/*oldset*/ )==0 , "cannot block sigs "  ,sigs) ; }
 inline void unblock_sigs(::vector<int> const& sigs) { swear( ::pthread_sigmask( SIG_UNBLOCK , &::ref(_mk_sigset(sigs)) , nullptr/*.     */ )==0 , "cannot unblock sigs ",sigs) ; }
+inline void unblock_sig(int sig) {                                                             // malloc free, so it can be called in child after ::vfork
+	sigset_t mask ;
+	sigemptyset(&mask) ; sigaddset(&mask,sig) ;                                                // sigemptyset and sigaddset can be macros
+	::pthread_sigmask( SIG_UNBLOCK , &mask , nullptr/*oldset*/ ) ;
+}
 struct BlockedSig {
 	BlockedSig (            ) = default ;
 	BlockedSig (BlockedSig&&) = default ;                                                      // copy is meaningless

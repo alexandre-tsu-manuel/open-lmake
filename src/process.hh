@@ -175,6 +175,7 @@ template<class T> bool/*interrupted*/ AutoServer<T>::event_loop() {
 	if (+server_fd) { epoll.add_read( server_fd , EventKind::Master , is_daemon ) ; trace("read_master",server_fd) ; } // if !is_daemon, we do not expect additional connections
 	/**/              epoll.add_sig ( SIGHUP    , EventKind::Int    , false     ) ; trace("read_hup"             ) ;
 	/**/              epoll.add_sig ( SIGINT    , EventKind::Int    , false     ) ; trace("read_int"             ) ;
+	/**/              epoll.add_sig ( SIGTERM   , EventKind::Int    , false     ) ; trace("read_term"            ) ;
 	if (+watch_fd ) { epoll.add_read( watch_fd  , EventKind::Watch  , false     ) ; trace("read_watch" ,watch_fd ) ; }
 	if (!is_daemon) { epoll.add_read( Fd::Stdin , EventKind::Stdin  , true      ) ; trace("read_stdin" ,Fd::Stdin) ; } // if !is_daemon, stay alive until first connection
 	//
