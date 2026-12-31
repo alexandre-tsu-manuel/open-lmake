@@ -698,7 +698,8 @@ namespace Engine {
 								else                                     reason = {JobReasonTag::NoTarget      ,+idx()} ;
 							}
 						}
-						if (ri.live_out) jri.live_out = ri.live_out ;                                                              // transmit user request to job for last level live output
+						if (ri.live_out           ) jri.live_out     = ri.live_out ;                                               // transmit user request to job for last level live output
+						if (ri.goal==NodeGoal::Dsk) jri.need_content = true        ;                                               // a status only cache hit is not enough
 						bool job_triggered ;
 						//                                vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
 						if      (!query ) job_triggered = jt->make( jri , JobMakeAction::Status , reason , ri.speculate ).second ;
@@ -760,6 +761,10 @@ namespace Engine {
 							req->audit_node( Color::Note , "unlinked" , idx() ) ;
 						}
 					}
+				} else if ( ri.goal==NodeGoal::Dsk && not_downloaded() && ok()==No && !dry_run && !FileInfo(name()).exists() ) {
+					// file was left absent by a status only cache hit and cannot be rebuilt : record it, else a job reading it (if error is ignored) would never be up-to-date
+					set_crc_date( Crc::None , {FileInfo()}/*sig*/ ) ;
+					polluted = Polluted::Job ;                                                             // ensure file is rebuilt as soon as job is no more in error
 				}
 			}
 			ri.done_ = ri.goal ;
@@ -846,6 +851,10 @@ namespace Engine {
 			ReqInfo& ri = req_info(r) ;
 			if (modified) ri.done_  = ::min( ri.done_ , NodeGoal::Status ) ; // target is not conform on disk any more
 			if (+sd     ) ri.manual = {}                                   ; // if we passed a sig, we know the disk state, and we just updated our records
+			if (not_downloaded()) {                                          // status only cache hit (or empty file dated at the epoch, in which case this only costs an additional disk check)
+				ri.done_  = ::min( ri.done_ , NodeGoal::Status ) ;
+				ri.manual = Manual::Unknown                      ;           // disk must be checked if target is later needed on disk
+			}
 		}
 		return modified ;
 	}

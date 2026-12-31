@@ -78,6 +78,7 @@ enum class SubmitResult : uint8_t { // result of submitting a plain job
 ,	Running                         // already running for another req
 ,	Submitted                       // submitted to backend (job is in error if backend refused it)
 ,	Hit                             // cache hit, if not exhaustive, there may be new deps
+,	StatusHit                       // idem, but targets have not been downloaded
 //
 // aliases
 ,	Triggered = Submitted           // >=Triggered means something happened because of this submission
@@ -276,6 +277,7 @@ namespace Engine {
 		void mk_has_run() {
 			force  = false ;                                   // cmd has been executed, it is not new any more
 			reason = {}    ;                                   // reasons were to trigger the ending job, there are none now
+			missed = false ;                                   // cache must be looked up again with new deps
 		}
 		void add_watcher( Node watcher , NodeReqInfo& watcher_req_info ) {
 			ReqInfo::add_watcher(watcher,watcher_req_info) ;
@@ -313,6 +315,8 @@ namespace Engine {
 		bool             miss_live_out     :1 = false ;        //          1 bit , live_out info has not been sent to user
 		bool             dry_run_modif     :1 = false ;        //          1 bit , if true <=> all targets are deemed modified when dry_run
 		bool             dry_run_reported  :1 = false ;        //          1 bit , if true <=> job has been reported when dry_run, it is deemed to have run
+		bool             need_content      :1 = false ;        //          1 bit , if true <=> targets are needed on disk, a status only cache hit is not enough
+		bool             missed            :1 = false ;        //          1 bit , if true <=> cache has been looked up and missed, deps are necessary on disk to run job
 	private :
 		Step _step:NBits<Step> = {} ;                          //          3 bits
 	} ;
@@ -566,6 +570,7 @@ namespace Engine {
 		void _reset_targets   (Rule::RuleMatch const&)       ;
 		void _reset_targets   (                      )       { _reset_targets(rule_match()) ; }
 		void _propag_speculate(ReqInfo const&        ) const ;
+		bool _may_hit         (Req                   ) const ;    // if true <=> cache may be looked up when submitting job, without requiring deps on disk
 		//
 		void                                             _submit_codec   ( Req                             )       ;
 		void                                             _submit_req     ( Req                             )       ;

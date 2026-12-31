@@ -52,6 +52,11 @@ if __name__!='__main__' :
 		target      = r'{File:\w+}.zstd'
 		compression = 1
 
+	class Exe(Cached) :
+		target = r'{File:.*}.exe'
+		deps   = { 'DEP' : '{File}' }
+		cmd    = 'cat {DEP} ; echo exe'
+
 else :
 
 	import os
@@ -87,10 +92,18 @@ else :
 						fd.write(bytes(i*37%251 for i in range(sz-hdr_sz)))
 
 	repo('A')
-	ut.lmake( *files , done=len(files) , new=1 )
+	ut.lmake( *(f+'.exe' for f in files) , done=2*len(files) , new=1 )
 
 	for f in files :
 		repo(f)
 		corrupt(f)
 		ut.lmake( f , bad_cache_download=1 , done=1 , new=1 )
+		ut.lmake( f                                         )
+
+	# if content is not downloaded upon first hit, it is needed later
+	for f in files :
+		repo(f+'.later')
+		ut.lmake( f+'.exe' , bad_cache_download=... , done=... , hit_done=... , hit_steady=... , new=1 )
+		corrupt(f)
+		ut.lmake( f , bad_cache_download=... , steady=... )
 		ut.lmake( f                                         )

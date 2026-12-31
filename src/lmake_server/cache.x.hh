@@ -18,6 +18,7 @@ namespace Cache {
 			CacheHitInfo    hit_info         = {} ;
 			Engine::JobInfo job_info         = {} ;   // if hit_info< Miss
 			::string        file_actions_msg = {} ;   // if hit_info<=Hit
+			bool            has_content      = true ; // if hit_info<=Hit, if false <=> only status has been downloaded, no target is on disk
 			AcFd            data_fd          = {} ;   // if hit_info< Miss
 		} ;
 		// statics
@@ -33,7 +34,7 @@ namespace Cache {
 		}
 		// services
 		::vmap_ss descr() const ;
-		DownloadDigest download( Engine::Job , Engine::Rule::RuleMatch const& , bool incremental_ok                         ) ;
+		DownloadDigest download( Engine::Job , Engine::Rule::RuleMatch const& , bool incremental_ok , bool need_content     ) ;
 		void commit            ( Engine::Job , CacheUploadKey , bool was_missing_audit , bool force , Hash::Crc targets_crc ) ;
 		void server_dismiss    ( CacheUploadKey                                                                             ) ;
 		// data

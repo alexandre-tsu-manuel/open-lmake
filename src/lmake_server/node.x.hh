@@ -408,6 +408,10 @@ namespace Engine {
 		bool match_ok      (     ) const {                    return match_gen>=Rule::s_match_gen ; }
 		bool has_actual_job(     ) const {                    return actual_job.valid()           ; }
 		bool has_actual_job(Job j) const { SWEAR(j.valid()) ; return actual_job==j                ; }
+		// not_downloaded <=> job hit the cache and file was left absent (sig also matches an empty file dated at the epoch), user may have created file since then
+		// is_missing     <=> not_downloaded or it turned out that file could not be generated as its job was in error
+		bool not_downloaded() const { return sig.sig.no_file()                                                   ; }
+		bool is_missing    () const { return not_downloaded() || ( polluted==Polluted::Job && crc==Crc::None ) ; }
 		//
 		Manual manual        ( FileSig , Accesses=FullAccesses          ) const ;
 		Manual manual_refresh(           Accesses              , Req={} )       ;                                                             // refresh date if file was updated but steady

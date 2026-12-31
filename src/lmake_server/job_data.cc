@@ -359,6 +359,15 @@ namespace Engine {
 		deps.assign(ds) ;
 	}
 
+	bool JobData::_may_hit(Req req) const {
+		if (!is_plain()                          ) return false ;
+		if (!has_download(req->cache_method)     ) return false ;
+		if ( req->options.flags[ReqFlag::Archive]) return false ;
+		if ( req->options.flags[ReqFlag::DryRun ]) return false ;
+		auto const& saa = rule()->submit_ancillary_attrs ;
+		return +saa.spec.cache_name || saa.is_dyn() ;
+	}
+
 	static JobReason _mk_pre_reason( Status s , JobReason prev_reason , BitMap<Status> retried_errs ) {
 		static constexpr ::amap<Status,JobReasonTag,N<Status>> ReasonTab {{
 			{ Status::New              , JobReasonTag::New             }
@@ -414,6 +423,7 @@ namespace Engine {
 		CoarseDelay        dep_pressure         = ri.pressure + c_exe_time()           ;
 		bool               archive              = ro.flags[ReqFlag::Archive]           ;
 		bool               dry_run              = ro.flags[ReqFlag::DryRun ]           ;
+		bool               may_hit              = !query && _may_hit(req)              ;
 		bool               report_loop          = false                                ;
 		MissingRerunReport missing_rerun_report = {}                                   ;
 		//
@@ -426,6 +436,7 @@ namespace Engine {
 			if (ri.force) return pre_reason | ri.reason | s.reason             ;
 			else          return pre_reason |             s.reason | ri.reason ;
 		} ;
+		auto lazy = [&]() { return may_hit && !ri.missed ; } ;                                       // if cache may be looked up, deps are only necessary on disk once we know job must actually run
 		// roughly equivalent to !jrt||jrt>=Err but give reason and take care of limits
 		auto no_run_reason_tag = [&]( JobReasonTag jrt , Bool3 has_run ) {                           // Maybe means was submitted but did not run
 			switch (jrt) {
@@ -535,9 +546,11 @@ namespace Engine {
 				if (seen_all             ) break ;
 				if (stamped_seen_critical) break ;
 				//
-				if (!is_req) {
-					if ( ro.flags[ReqFlag::NoDeps       ]                                  ) continue ;
-					if ( ro.flags[ReqFlag::EssentialDeps] && !dep.dflags[Dflag::Essential] ) continue ;
+				if ( !is_req && ( ro.flags[ReqFlag::NoDeps] || (ro.flags[ReqFlag::EssentialDeps]&&!dep.dflags[Dflag::Essential]) ) ) {
+					// if left absent by a status only cache hit, dep is needed on disk if job must run, and job must run if it has seen dep absent
+					bool seen_absent = dep.is_crc && dep.crc()==Crc::None ;
+					if ( !dep->is_missing()                              )                              continue ;
+					if ( !seen_absent && (lazy()||+no_run_reason(state)) ) { state.missing_dsk = true ; continue ; }
 				}
 				//
 				NodeData &         dnd           = *Node(dep)                                     ;
@@ -553,11 +566,11 @@ namespace Engine {
 				NodeReqInfo const* cdri          = &dep->c_req_info(req)                          ;   // avoid allocating req_info as long as not necessary
 				NodeReqInfo      * dri           = nullptr                                        ;   // .
 				NodeGoal           dep_goal      =
-					archive || is_req                 ? NodeGoal::Dsk
-				:	need_dsk && !no_run_reason(state) ? NodeGoal::Dsk
-				:	may_care || sense_err             ? NodeGoal::Status
-				:	is_static || required             ? NodeGoal::Status
-				:	                                    NodeGoal::None
+					archive || is_req                            ? NodeGoal::Dsk
+				:	need_dsk && !lazy() && !no_run_reason(state) ? NodeGoal::Dsk
+				:	may_care || sense_err                        ? NodeGoal::Status
+				:	is_static || required                        ? NodeGoal::Status
+				:	                                               NodeGoal::None
 				;
 				if (!dep_goal) continue ;                                                             // this is not a dep (not static while asked for makable only)
 			RestartDep :
@@ -654,7 +667,7 @@ namespace Engine {
 				trace("dep",ri,dep,dep_goal,*cdri,dnd.done(*cdri)?"done":"!done",dnd.ok(),dnd.crc,dep_err,dep_modif?"mod":"!mod",state.reason,stamped_seen_critical?"stamped_critical":"") ;
 				//
 				// when query, the answer is known as soon as there is a reason to run
-				if ( !query && state.missing_dsk && !no_run_reason(state) ) {
+				if ( !query && state.missing_dsk && !lazy() && !no_run_reason(state) ) {
 					trace("restart_analysis") ;
 					SWEAR( !ri.reason , ri.reason ) ;                           // we should have asked for dep on disk if we had a reason to run
 					ri.reason = state.reason ;                                  // record that we must ask for dep on disk
@@ -684,12 +697,13 @@ namespace Engine {
 				trace("run",ri,STR(query),STR(dry_run),pre_reason,report_reason,run_status) ;
 				if (query) goto Return ;
 				ri.dry_run_modif |= dry_run_is_modif(report_reason.tag) ;
+				bool missing_dsk = false ;
 				if ( dry_run && !(is_req&&pre_reason.tag==JobReasonTag::New) && !is_infinite(special_) ) {                   // job representing req is executed normally once when dry_run to ...
 					if      (job.frozen()) req->would_audit_job( Color::None , JobReasonTag::Frozen , job , false/*run*/ ) ; // ... acquire its deps, infinite jobs just report their error
 					else if (!is_req     ) req->would_audit_job( Color::None , report_reason        , job                ) ;
 					ri.dry_run_reported = true ;                                                                             // report job only once, even if it is asked again with a reason to run
 				} else {
-					if (ri.state.missing_dsk) {                          // cant run if we are missing some deps on disk, XXX! : rework so that this never fires up
+					if ( ri.state.missing_dsk && !lazy() ) {             // cant run if we are missing some deps on disk, XXX! : rework so that this never fires up
 						SWEAR( !is_infinite(special_) , special_,job ) ; // Infinite do not process their deps
 						ri.reset(job) ;
 						goto RestartAnalysis/*BACKWARD*/ ;
@@ -719,9 +733,12 @@ namespace Engine {
 							if (ri.waiting()) goto Wait ;
 							goto RestartAnalysis/*BACKWARD*/ ;
 						}
-						maybe_new_deps  = submit_result==SubmitResult::NewDeps || (submit_result==SubmitResult::Hit&&cache_hit_info!=CacheHitInfo::HitExhaustive) ;
-						triggered      |= submit_result>=SubmitResult::Triggered                                                                                  ;
-						inc_submits( rt , ri.waiting() ) ;
+						bool is_hit = submit_result>=SubmitResult::Hit ;
+						maybe_new_deps  = submit_result==SubmitResult::NewDeps || (is_hit&&cache_hit_info!=CacheHitInfo::HitExhaustive) ;
+						triggered      |= submit_result>=SubmitResult::Triggered                                                        ;
+						missing_dsk     = ri.state.missing_dsk                                                                          ;
+						// if StatusHit, job is submitted again if content is needed later
+						if (submit_result!=SubmitResult::StatusHit) inc_submits( rt , ri.waiting() ) ;
 						if (ri.waiting()) {
 							req->n_running++ ;
 							goto Wait ;
@@ -739,13 +756,15 @@ namespace Engine {
 				}
 				ri.mk_has_run() ;
 				ri.reset( job , true/*mk_done*/ ) ;
+				ri.state.missing_dsk = missing_dsk ;                     // if asked again with a reason, deps may still be missing on disk
 				goto Wakeup ;
 			}
 		}
 	Done :
 		SWEAR( !ri.running() && !ri.waiting() , job,ri ) ;
 		ri.set_step(Step::Done,job) ;
-		ri.reason = {} ;                                                 // no more reason to run as analysis showed it is ok now
+		ri.reason = {}    ;                                              // no more reason to run as analysis showed it is ok now
+		ri.missed = false ;                                              // .
 	Wakeup :
 		if ( auto it = req->missing_audits.find(job) ; it!=req->missing_audits.end() && !req.zombie() ) {
 			JobAudit const& ja = it->second ;
@@ -1147,7 +1166,7 @@ namespace Engine {
 			Node         d      { New , dn }                                              ; d->set_buildable() ;
 			NodeReqInfo& dri    = d->req_info(req)                                        ;
 			FileSig      sig    = d->sig.sig                                              ;
-			bool         dsk_ok = dri.done(NodeGoal::Dsk) || no_chk ;
+			bool         dsk_ok = dri.done(NodeGoal::Dsk) || ( no_chk && !d->is_missing() ) ;
 			if (!dsk_ok) {
 				if (!dri.waiting()) {
 					ReqInfo::WaitInc sav_n_wait { ri } ;                                                                    // appear waiting in case of recursion loop
@@ -1157,6 +1176,10 @@ namespace Engine {
 					d->last_asking = job ;
 				}
 				dsk_ok = !dri.waiting() && ( d->is_src_anti() || d->sig.sig==sig ) ;                                        // else d has been updated since it was accessed
+			}
+			if ( no_chk && !ri.missed && !dri.waiting() && d->is_missing() ) {                                              // analysis ignored d, restart it to handle errors
+				ri.missed = true  ;
+				dsk_ok    = false ;
 			}
 			dd.dflags &= ~Dflag::Full ;
 			if (seen_deps.try_emplace(d,new_deps.size()).second) new_deps.emplace_back( d , dd ) ;
@@ -1191,6 +1214,10 @@ namespace Engine {
 		SWEAR( !ri.running() , ri ) ;
 		for( Req rr : running_reqs() ) if (rr!=req) {
 			ReqInfo const& cri = c_req_info(rr) ;
+			if (ri.state.missing_dsk) {                                                // rr may ignore some deps (-d or -D), hence we must ask for them on disk
+				ri.missed = true ;
+				return SubmitResult::NotReady ;
+			}
 			ri.set_step(cri.step(),job) ;                                              // Exec or Queued, same as other reqs
 			ri.inc_wait() ;
 			if (ri.step()==Step::Exec) req->audit_job(Color::Note,"started",job) ;
@@ -1219,7 +1246,8 @@ namespace Engine {
 		// suppress sensitiviy to read files as ancillary has no impact on job result nor status, just record deps to trigger building on a best effort basis
 		for( auto& [k,dd] : early_deps ) { dd.accesses_=0  ; dd.dflags={} ; }
 		if ( Bool3 ok=_chk_early_deps(ri,/*inout*/early_deps,pressure) ; ok!=Yes ) return ok==No ? SubmitResult::NewDeps : SubmitResult::NotReady ;
-		if (+msg_err) {
+		// if missed, error has already been reported
+		if ( +msg_err && !ri.missed ) {
 			req->audit_job   ( Color::Note , "no_dynamic" , job                                                                                                         ) ;
 			req->audit_stderr(                              job , { with_nl(r->submit_ancillary_attrs.s_exc_msg(true/*using_static*/))+msg_err->msg , msg_err->stderr } ) ;
 		}
@@ -1232,10 +1260,12 @@ namespace Engine {
 			auto                            it           = g_config->cache_idxes.find(cn)     ; if (it==g_config->cache_idxes.end() ) { cache_hit_info = CacheHitInfo::BadCache   ; goto CacheDone ; }
 			CacheServerSide&                cache        = CacheServerSide::s_tab[it->second] ; if (!cache                          ) { cache_hit_info = CacheHitInfo::BadCache   ; goto CacheDone ; }
 			/**/                            cache_idx1   = it->second+1                       ; if (!has_download(req->cache_method)) { cache_hit_info = CacheHitInfo::NoDownload ; goto CacheDone ; }
+			if ( ri.missed && cache_hit_info>=CacheHitInfo::Miss ) goto CacheDone ;              // else another req has matched in between, look up again with the new deps
+			bool                            need_content = false                              ; for( Req r : reqs() ) need_content |= c_req_info(r).need_content ;
 			CacheServerSide::DownloadDigest cache_digest ;
 			JobInfo&                        job_info     = cache_digest.job_info              ;
 			try { //!          vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
-				cache_digest = cache.download( job , match , !req->options.flags[ReqFlag::NoIncremental] ) ;
+				cache_digest = cache.download( job , match , !req->options.flags[ReqFlag::NoIncremental] , need_content ) ;
 				//             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 			} catch (::string const& e) {
 				trace("cache_download_throw",e) ;
@@ -1275,11 +1305,17 @@ namespace Engine {
 					::vector<Dep> ds ; ds.reserve(job_info.end.digest.deps.size()) ; for( auto& [dn,dd] : job_info.end.digest.deps ) ds.emplace_back( Node(New,dn) , dd ) ;
 					assign_deps(ds) ;
 				}
-				return cache_hit_info<=CacheHitInfo::Hit ? SubmitResult::Hit : SubmitResult::NewDeps ;
+				if      (cache_hit_info>CacheHitInfo::Hit) return SubmitResult::NewDeps   ;
+				else if (cache_digest.has_content        ) return SubmitResult::Hit       ;
+				else                                       return SubmitResult::StatusHit ;
 			}
 		}
 	CacheDone :
 		SWEAR( cache_hit_info>=CacheHitInfo::Miss , cache_hit_info ) ;
+		if (ri.state.missing_dsk) {                                         // job must actually run, first ask for deps on disk
+			ri.missed = true ;
+			return SubmitResult::NotReady ;
+		}
 		//
 		SubmitRsrcsAttrs submit_rsrcs_attrs ;
 		MsgStderr        msg_stderr         ;

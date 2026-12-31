@@ -166,23 +166,67 @@ namespace Cache {
 		}
 	}
 
-	CacheServerSide::DownloadDigest CacheServerSide::download( Job job , Rule::RuleMatch const& match , bool incremental_ok ) {
-		Trace trace(CacheChnl,"download",job,STR(incremental_ok)) ;
-		DownloadDigest res             = _lookup(job)                 ;
-		SyncGuard      repo_sync_guard { g_config->server_file_sync } ;
+	// if !need_content, content may not be downloaded, in that case targets are recorded as if they had been downloaded then unlinked by user
+	CacheServerSide::DownloadDigest CacheServerSide::download( Job job , Rule::RuleMatch const& match , bool incremental_ok , bool need_content ) {
+		Trace trace(CacheChnl,"download",job,STR(incremental_ok),STR(need_content)) ;
+		DownloadDigest res             = _lookup(job) ;
+		SyncGuard      repo_sync_guard { g_config->server_file_sync }            ;
 		//
-		if (res.hit_info<=CacheHitInfo::Hit) {                                   // actually download targets
+		if (res.hit_info<=CacheHitInfo::Hit) {                                                     // actually download targets
 			Zlvl zlvl = res.job_info.start.start.zlvl ;
 			//
 			JobEndRpcReq          & end      = res.job_info.end ;
 			JobDigest<>           & digest   = end.digest       ; throw_if( digest.incremental && !incremental_ok , "cached job was incremental while a non-incremental build was asked" ) ;
 			::vmap_s<TargetDigest>& targets  = digest.targets   ;
-			::vmap_s<FileAction>    actions  ;                    for( auto [t,a] : job->pre_actions(match,true/*no_incremental*/) ) actions.emplace_back( t->name() , a ) ;
+			::vmap_s<FileAction>    actions  ;
 			//
-			trace("download",targets.size(),zlvl) ;
+			// job is remade to get content of its targets if needed later, but nothing does it for sources
+			for( auto const& [tn,_] : targets ) {
+				if (need_content) break ;
+				Node t { New , tn } ;
+				t->set_buildable() ;
+				need_content = t->is_src_anti() ;
+			}
+			res.has_content = need_content ;
+			//
+			::uset_s kept ;
+			if (!need_content) {
+				auto is_side = [](auto const& e) { return !e.second.tflags[Tflag::Target] ; } ;    // ignore side targets as no job can officially depend on them
+				::erase_if( targets , is_side ) ;
+				for( auto& [tn,td] : targets ) {
+					throw_unless( td.crc.valid() , "corrupted cache entry" ) ;
+					Node    t      { New , tn }                                                ;
+					FileSig sig    { tn , {.sync_guard=&repo_sync_guard} }                     ;
+					bool    sig_ok = sig.exists() && !sig.no_file() && sig==t->sig.sig         ;
+					bool    crc_ok = t->has_actual_job(job) && !+t->polluted && t->crc==td.crc ;
+					// if target on disk is known to be what would be downloaded, keep it, else leave no file
+					if ( sig_ok && crc_ok ) {
+						td.sig = sig ;
+						kept.insert(tn) ;
+					} else {
+						td.sig = td.sig.tag() ;
+						// ensure no stale file is left even if target is not known by job yet (e.g. star targets)
+						auto it = ::lower_bound( job->targets() , t ) ;
+						if ( it==job->targets().end() || *it!=t )
+							actions.emplace_back( tn , FileAction({ .tag=FileActionTag::Unlink , .tflags=td.tflags , .crc=t->crc , .sig=t->sig.sig }) ) ;
+					}
+				}
+			}
+			for( auto const& [t,a] : job->pre_actions(match,true/*no_incremental*/) ) {
+				if (!need_content) {
+					bool side = a.tag<=FileActionTag::HasFile && !a.tflags[Tflag::Target] ;
+					if ( a.tag==FileActionTag::Mkdir            ) continue ;                       // no file to put in dirs
+					if ( kept.contains(t->name())               ) continue ;
+					if ( side && a.tag==FileActionTag::Uniquify ) continue ;                       // not overwritten as job does not run
+					if ( side && !t->has_actual_job(job)        ) continue ;                       // now produced by another job
+				}
+				actions.emplace_back( t->name() , a ) ;
+			}
+			//
+			trace("download",targets.size(),zlvl,STR(need_content)) ;
 			res.file_actions_msg = do_file_actions( /*out*/::ref(::vector_s())/*unlnks*/ , /*out*/::ref(false)/*incremental*/ , ::move(actions) , &repo_sync_guard ) ;
-			_extract( ::move(res.data_fd) , zlvl , targets , repo_sync_guard ) ;
-			end.end_date = New ;                                                 // date must be after files are copied
+			if (need_content) _extract( ::move(res.data_fd) , zlvl , targets , repo_sync_guard ) ;
+			end.end_date = New ;                                                                   // date must be after files are copied
 			trace("done") ;
 		}
 		return res ;
