@@ -723,7 +723,8 @@ namespace Engine {
 				}
 				if (ri.waiting()   ) goto Wait     ;
 				if (prod_idx!=NoIdx) goto DoWakeup ;
-				ri.prio_idx = it.idx ;
+				if (ri.single) ri.single   = false  ;                                                      // job no more generates us (e.g. cache entry has been replaced), do full analysis as above
+				else           ri.prio_idx = it.idx ;
 			}
 		DoWakeup :
 			if (prod_idx==NoIdx) {
