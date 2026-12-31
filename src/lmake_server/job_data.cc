@@ -553,7 +553,7 @@ namespace Engine {
 				NodeReqInfo const* cdri          = &dep->c_req_info(req)                          ;   // avoid allocating req_info as long as not necessary
 				NodeReqInfo      * dri           = nullptr                                        ;   // .
 				NodeGoal           dep_goal      =
-					query || archive || is_req        ? NodeGoal::Dsk
+					archive || is_req                 ? NodeGoal::Dsk
 				:	need_dsk && !no_run_reason(state) ? NodeGoal::Dsk
 				:	may_care || sense_err             ? NodeGoal::Status
 				:	is_static || required             ? NodeGoal::Status
@@ -594,7 +594,7 @@ namespace Engine {
 					proto_seen_critical |= is_critical                       ;
 					state.reason        |= {JobReasonTag::DepOutOfDate,+dep} ;
 				} else {
-					bool dep_missing_dsk = !query && need_dsk && !dnd.done(*cdri,NodeGoal::Dsk) ;
+					bool dep_missing_dsk = need_dsk && !dnd.done(*cdri,NodeGoal::Dsk) ;
 					state.missing_dsk |= dep_missing_dsk                                    ;                                             // job needs this dep if it must run
 					dep_modif          = !dep.up_to_date() || (dry_run&&dri->dry_run_modif) ;                                             // when dry_run, we cant rely on actual crc
 					if ( dep_modif && status==Status::Ok ) {                                                                              // no_trigger only applies to successful jobs
@@ -653,8 +653,8 @@ namespace Engine {
 			Continue :
 				trace("dep",ri,dep,dep_goal,*cdri,dnd.done(*cdri)?"done":"!done",dnd.ok(),dnd.crc,dep_err,dep_modif?"mod":"!mod",state.reason,stamped_seen_critical?"stamped_critical":"") ;
 				//
-				if ( state.missing_dsk && !no_run_reason(state) ) {
-					SWEAR( !query , query,dry_run ) ;                           // when query or dry_run, we cannot miss dsk
+				// when query, the answer is known as soon as there is a reason to run
+				if ( !query && state.missing_dsk && !no_run_reason(state) ) {
 					trace("restart_analysis") ;
 					SWEAR( !ri.reason , ri.reason ) ;                           // we should have asked for dep on disk if we had a reason to run
 					ri.reason = state.reason ;                                  // record that we must ask for dep on disk

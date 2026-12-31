@@ -87,6 +87,7 @@ enum class NodeMakeAction : uint8_t {
 ,	Status
 ,	Dsk
 ,	Query                             // query only, no job is executed, besides that, looks like Dsk
+,	QueryStatus                       // query only, no job is executed, besides that, looks like Status
 } ;
 
 enum class NodeStatus : uint8_t {
@@ -132,10 +133,11 @@ namespace Engine {
 
 inline NodeGoal mk_goal(NodeMakeAction ma) {
 	static constexpr ::amap<NodeMakeAction,NodeGoal,N<NodeMakeAction>> Goals = {{
-		{ NodeMakeAction::Wakeup  , NodeGoal::None   }
-	,	{ NodeMakeAction::Status  , NodeGoal::Status }
-	,	{ NodeMakeAction::Dsk     , NodeGoal::Dsk    }
-	,	{ NodeMakeAction::Query   , NodeGoal::Dsk    }
+		{ NodeMakeAction::Wakeup      , NodeGoal::None   }
+	,	{ NodeMakeAction::Status      , NodeGoal::Status }
+	,	{ NodeMakeAction::Dsk         , NodeGoal::Dsk    }
+	,	{ NodeMakeAction::Query       , NodeGoal::Dsk    }
+	,	{ NodeMakeAction::QueryStatus , NodeGoal::Status }
 	}} ;
 	static_assert(chk_enum_tab(Goals)) ;
 	return Goals[+ma].second ;
@@ -149,7 +151,8 @@ inline NodeMakeAction mk_action( NodeGoal g , bool query ) {
 	}} ;
 	static_assert(chk_enum_tab(Actions)) ;
 	SWEAR(g!=NodeGoal::None) ;
-	return query ? NodeMakeAction::Query : Actions[+g].second ;
+	if (!query) return Actions[+g].second ;
+	return g==NodeGoal::Dsk ? NodeMakeAction::Query : NodeMakeAction::QueryStatus ;
 }
 
 namespace Engine {

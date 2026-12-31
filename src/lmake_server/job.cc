@@ -364,7 +364,7 @@ namespace Engine {
 						for( Req req : reqs ) {
 							NodeReqInfo& dri  = dep->req_info(req)                                 ;
 							NodeGoal     goal = +dep.accesses() ? NodeGoal::Dsk : NodeGoal::Status ;    // if no access, we do not care about file on disk
-							Node(dep)->make(dri,NodeMakeAction::Query) ;
+							Node(dep)->make(dri,mk_action(goal,true/*query*/)) ;
 							if      (!dri.done(goal)                                     ) { trace("waiting",dep,req) ; res.ok = Maybe ; res.txt = dep->name() ; goto EndChkDeps ; }
 							else if (dep->ok(dri)==No && !dep.dflags[Dflag::IgnoreError] ) { trace("bad"    ,dep,req) ; res.ok = No    ; res.txt = dep->name() ;                   }
 						}

@@ -491,9 +491,8 @@ namespace Engine {
 			if (!dri.waiting()) {
 				ReqInfo::WaitInc sav_n_wait{ri} ;                                                         // appear waiting in case of recursion loop (loop will be caught because of no job on going)
 				MakeAction dma =
-					query                     ? MakeAction::Query
-				:	ri.goal<=NodeGoal::Status ? MakeAction::Status
-				:	                            MakeAction::Dsk
+					ri.goal<=NodeGoal::Status ? ( query ? MakeAction::QueryStatus : MakeAction::Status )
+				:	                            ( query ? MakeAction::Query       : MakeAction::Dsk    )
 				; //!                vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
 				bool dir_triggered = dir->make( dri , dma , ri.speculate ) ;
 				//                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -509,7 +508,7 @@ namespace Engine {
 				set_status(NodeStatus::Uphill) ;                                                          // temporarily, until dir is built and we know the definitive answer
 				goto NotDone ;                                                                            // return value is meaningless when waiting
 			}
-			if ( query && !dir->done(dri) ) { trace("query_dir") ; return false/*found*/ ; }
+			if ( query && !dir->done(dri,ri.goal) ) { trace("query_dir") ; return false/*found*/ ; }      // pass goal explicitly as dri.goal is restored if query cannot conclude
 			SWEAR(dir->done(dri)) ;                                                                       // after having called make, dep must be either waiting or done
 		}
 		switch (dir->buildable) {
@@ -588,11 +587,14 @@ namespace Engine {
 		bool                                dry_run        = req->options.flags[ReqFlag::DryRun] ;
 		::array<RuleIdx,2>                  multi          = {NoIdx,NoIdx}                       ;
 		bool                                stop_speculate = speculate<ri.speculate && +ri.goal  ;
-		bool                                query          = make_action==MakeAction::Query      ;
+		bool                                query          = make_action>=MakeAction::Query      ;
 		bool                                chk_regenerate = false                               ;                    // anti infinite loop : may only regenerate once
 		RejectSet/*lazy*/                   known_rejected { self }                              ;
 		::string/*lazy*/                    name_          ;                                                          // = name()
 		bool                                triggered      = false                               ;
+		NodeGoal                            old_goal       = ri.goal                             ;                    // to restore state after a query that cannot conclude
+		RuleIdx                             old_prio_idx   = ri.prio_idx                         ;                    // .
+		bool                                old_single     = ri.single                           ;                    // .
 		Trace trace("Nmake",idx(),ri,make_action,crc) ;
 		ri.speculate &= speculate ;
 		//vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
@@ -711,7 +713,7 @@ namespace Engine {
 						trace("job",ri,STR(query),jt,STR(jri.waiting()),STR(jt.produces(idx())),polluted,STR(busy)) ;
 						if (jri.waiting()) {
 							jt->add_watcher(jri,idx(),ri,ri.pressure) ;
-						} else if (!jri.done()) {
+						} else if ( !jri.done() || (query&&+reason) ) {                                                            // if query with a reason, job would rerun although done
 							SWEAR(query) ;
 							goto Wait ;
 						} else if (jt.produces(idx())) {                                                                           // jobs in error are deemed to produce all their potential targets
@@ -769,6 +771,11 @@ namespace Engine {
 		trace("wakeup",ri,conform_idx(),actual_job) ;
 		ri.wakeup_watchers() ;
 	Wait :
+		if ( query && !ri.done() && !ri.waiting() ) {                                                      // if query cannot conclude, leave no trace, else next make may be fooled
+			ri.goal     = old_goal     ;
+			ri.prio_idx = old_prio_idx ;
+			ri.single   = old_single   ;
+		}
 		if (stop_speculate) _propag_speculate(ri) ;
 		trace("done",ri) ;
 		return triggered ;
