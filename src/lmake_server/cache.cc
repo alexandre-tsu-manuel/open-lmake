@@ -131,8 +131,11 @@ namespace Cache {
 			trace("download",targets.size(),zlvl) ;
 			res.file_actions_msg = do_file_actions( /*out*/::ref(::vector_s())/*unlnks*/ , /*out*/::ref(false)/*incremental*/ , ::move(actions) , &repo_sync_guard ) ;
 			try {
-				InflateFd data_fd    { ::move(download_fd) , zlvl }                                             ;
-				auto      target_szs = IMsgBuf().receive<::vector<DiskSz>>( data_fd , Yes/*once*/ , {}/*key*/ ) ; SWEAR( target_szs.size()==targets.size() , target_szs.size(),targets.size() ) ;
+				// header is sent by upload with OMsgBuf, but IMsgBuf does not support corrupted data
+				using     Hdr        = ::pair<MsgBuf::Len,::vector<DiskSz>>                      ;
+				size_t    hdr_sz     = serialize(Hdr(0,::vector<DiskSz>(targets.size()))).size() ;
+				auto      target_szs = deserialize<Hdr>(download_fd.read(hdr_sz)).second         ; throw_unless( target_szs.size()==targets.size() , "corrupted cache entry" ) ;
+				InflateFd data_fd    { ::move(download_fd) , zlvl }                              ;
 				//
 				for( NodeIdx ti : iota(targets.size()) ) {
 					auto&           entry = targets[ti]            ;
@@ -146,7 +149,8 @@ namespace Cache {
 						case FileTag::None :
 						case FileTag::Dir  : unlnk(tn,{.dir_ok=false}) ; break ;                   // if we do not want the target, avoid unlinking potentially existing sub-files
 						case FileTag::Lnk  : {
-							::string t = data_fd.read(target_szs[ti]) ;                            // data_fd must be read once
+							throw_unless( sz<=PATH_MAX , "corrupted cache entry" ) ;
+							::string t = data_fd.read(sz) ;                                        // data_fd must be read once
 							try                     {                            sym_lnk(tn,t) ; }
 							catch (::string const&) { unlnk(tn,{.dir_ok=true}) ; sym_lnk(tn,t) ; }
 						} break ;
