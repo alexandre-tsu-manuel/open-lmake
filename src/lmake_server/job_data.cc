@@ -549,11 +549,12 @@ namespace Engine {
 				bool               is_critical   = +dep.accesses() && dep.dflags[Dflag::Critical] ;
 				bool               modif         = state.stamped.modif || ri.force                ;
 				bool               may_care      = +dep.accesses() || (modif&&is_static)          ;   // if previous modif, consider static deps as fully accessed, as initially
+				bool               need_dsk      = may_care || !dep.dflags[Dflag::Full]           ;   // if not full, dep may be accessed by dynamic attributes w/o being sensitive to it
 				NodeReqInfo const* cdri          = &dep->c_req_info(req)                          ;   // avoid allocating req_info as long as not necessary
 				NodeReqInfo      * dri           = nullptr                                        ;   // .
 				NodeGoal           dep_goal      =
 					query || archive || is_req        ? NodeGoal::Dsk
-				:	may_care && !no_run_reason(state) ? NodeGoal::Dsk
+				:	need_dsk && !no_run_reason(state) ? NodeGoal::Dsk
 				:	may_care || sense_err             ? NodeGoal::Status
 				:	is_static || required             ? NodeGoal::Status
 				:	                                    NodeGoal::None
@@ -593,7 +594,7 @@ namespace Engine {
 					proto_seen_critical |= is_critical                       ;
 					state.reason        |= {JobReasonTag::DepOutOfDate,+dep} ;
 				} else {
-					bool dep_missing_dsk = !query && may_care && !dnd.done(*cdri,NodeGoal::Dsk) ;
+					bool dep_missing_dsk = !query && need_dsk && !dnd.done(*cdri,NodeGoal::Dsk) ;
 					state.missing_dsk |= dep_missing_dsk                                    ;                                             // job needs this dep if it must run
 					dep_modif          = !dep.up_to_date() || (dry_run&&dri->dry_run_modif) ;                                             // when dry_run, we cant rely on actual crc
 					if ( dep_modif && status==Status::Ok ) {                                                                              // no_trigger only applies to successful jobs
@@ -709,10 +710,17 @@ namespace Engine {
 						}
 					} else {
 						missing_rerun_report = {} ;
-						//                               vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
-						tie(maybe_new_deps,triggered1) = _submit_plain( ri , dep_pressure ) ;
-						//                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-						triggered |= triggered1 ;
+						//                           vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
+						SubmitResult submit_result = _submit_plain( ri , dep_pressure ) ;
+						//                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+						if (submit_result==SubmitResult::NotReady) {
+							trace("missing_dsk",ri) ;
+							ri.reset(job) ;
+							if (ri.waiting()) goto Wait ;
+							goto RestartAnalysis/*BACKWARD*/ ;
+						}
+						maybe_new_deps  = submit_result==SubmitResult::NewDeps || (submit_result==SubmitResult::Hit&&cache_hit_info!=CacheHitInfo::HitExhaustive) ;
+						triggered      |= submit_result>=SubmitResult::Triggered                                                                                  ;
 						inc_submits( rt , ri.waiting() ) ;
 						if (ri.waiting()) {
 							req->n_running++ ;
@@ -1123,7 +1131,56 @@ namespace Engine {
 		return {maybe_new_deps,true/*triggered*/} ;
 	}
 
-	::pair<bool/*maybe_new_deps*/,bool/*triggered*/> JobData::_submit_plain( ReqInfo& ri , CoarseDelay pressure ) {
+	// ensure files accessed by dynamic attributes are right on disk, return No if deps have changed, Maybe if waiting for already known deps
+	Bool3/*ok*/ JobData::_chk_early_deps( ReqInfo& ri , ::vmap_s<DepDigest>&/*inout*/ early_deps , CoarseDelay pressure ) {
+		if (!early_deps) return Yes ;                                                                                       // fast path : no need to parse deps
+		Req                  req       = ri.req                                                  ;
+		Job                  job       = idx()                                                   ;
+		ReqFlags             flags     = req->options.flags                                      ;
+		bool                 no_chk    = flags[ReqFlag::NoDeps] || flags[ReqFlag::EssentialDeps] ;
+		Bool3                ok        = Yes                                                     ;
+		::uset<Node>         old_deps  ;
+		::vector<Dep>        new_deps  ;
+		::umap<Node,NodeIdx> seen_deps ;                                                                                    // map node to index in new_deps
+		for( Dep const& d : deps ) old_deps.insert(d) ;
+		for( auto& [dn,dd] : early_deps ) {
+			Node         d      { New , dn }                                              ; d->set_buildable() ;
+			NodeReqInfo& dri    = d->req_info(req)                                        ;
+			FileSig      sig    = d->sig.sig                                              ;
+			bool         dsk_ok = dri.done(NodeGoal::Dsk) || no_chk ;
+			if (!dsk_ok) {
+				if (!dri.waiting()) {
+					ReqInfo::WaitInc sav_n_wait { ri } ;                                                                    // appear waiting in case of recursion loop
+					//   vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
+					if ( d->make( dri , NodeMakeAction::Dsk , ri.speculate ) ) d->build_asking = job ;
+					//   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+					d->last_asking = job ;
+				}
+				dsk_ok = !dri.waiting() && ( d->is_src_anti() || d->sig.sig==sig ) ;                                        // else d has been updated since it was accessed
+			}
+			dd.dflags &= ~Dflag::Full ;
+			if (seen_deps.try_emplace(d,new_deps.size()).second) new_deps.emplace_back( d , dd ) ;
+			if (old_deps.contains(d)) { if (                  !dsk_ok                              ) ok &= Maybe ; }        // errors have already been analyzed
+			else                      { if ( +dd.accesses_ || !dsk_ok || (!no_chk&&d->ok(dri)==No) ) ok  = No    ; }        // let analysis wait for d and handle errors
+		}
+		Trace trace("_chk_early_deps",job,ri,ok,new_deps) ;
+		if (ok==Maybe)
+			for( Node d : new_deps )
+				if ( NodeReqInfo& dri=d->req_info(req) ; dri.waiting() ) d->add_watcher( dri , job , ri , pressure ) ;
+		if (ok!=No) return ok ;
+		for( Dep const& d  : deps )                                 // changing resources does not change job execution : keep old Full deps, as these are the ones that impact targets
+			if ( d.dflags[Dflag::Full] ) {
+				auto it_inserted = seen_deps.try_emplace(d,new_deps.size()) ;
+				if ( it_inserted.second ) new_deps.push_back(d) ;
+				else                      new_deps[it_inserted.first->second] |= d ;
+			}
+		assign_deps(new_deps) ;
+		status         = Status::EarlyChkDeps                     ;
+		cache_hit_info = ::max(cache_hit_info,CacheHitInfo::Miss) ; // cache may not have been looked up yet
+		return No ;
+	}
+
+	SubmitResult JobData::_submit_plain( ReqInfo& ri , CoarseDelay pressure ) {
 		using Step = JobStep ;
 		Rule            r     = rule() ;
 		Req             req   = ri.req ;
@@ -1147,22 +1204,25 @@ namespace Engine {
 			//                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 			trace("other_req",rr,ri) ;
 			SWEAR( cache_hit_info>=CacheHitInfo::Miss , cache_hit_info ) ;             // how can job be running if it is cached ?
-			return {false/*maybe_new_deps*/,false/*triggered*/} ;
+			return SubmitResult::Running ;
 		}
 		//
 		for( Node t : targets() ) t->set_buildable() ;                                 // we will need to know if target is a source, possibly in another thread, we'd better call set_buildable here
+		::vmap_s<DepDigest> early_deps ;
 		// do not generate error if *_ancillary_attrs is not available, as we will not restart job when fixed : do our best by using static info
-		::vmap_s<DepDigest>  early_deps             ;
-		SubmitAncillaryAttrs submit_ancillary_attrs ;
-		try {
-			submit_ancillary_attrs = r->submit_ancillary_attrs.eval( job , match , &early_deps ) ;
-		} catch (MsgStderr const& msg_err) {
-			submit_ancillary_attrs = r->submit_ancillary_attrs.spec ;
-			req->audit_job   ( Color::Note , "no_dynamic" , job                                                                                                       ) ;
-			req->audit_stderr(                              job , { with_nl(r->submit_ancillary_attrs.s_exc_msg(true/*using_static*/))+msg_err.msg , msg_err.stderr } ) ;
-		}
+		SubmitAncillaryAttrs  submit_ancillary_attrs = r->submit_ancillary_attrs.spec ;
+		::optional<MsgStderr> msg_err                ;
+		// an unknown cache name computed from a file throws a ::string
+		try                        { submit_ancillary_attrs = r->submit_ancillary_attrs.eval( job , match , &early_deps ) ; }
+		catch (MsgStderr const& e) { msg_err                = e                                                           ; }
+		catch (::string  const& e) { msg_err                = MsgStderr{.stderr=e}                                        ; }
 		// suppress sensitiviy to read files as ancillary has no impact on job result nor status, just record deps to trigger building on a best effort basis
 		for( auto& [k,dd] : early_deps ) { dd.accesses_=0  ; dd.dflags={} ; }
+		if ( Bool3 ok=_chk_early_deps(ri,/*inout*/early_deps,pressure) ; ok!=Yes ) return ok==No ? SubmitResult::NewDeps : SubmitResult::NotReady ;
+		if (+msg_err) {
+			req->audit_job   ( Color::Note , "no_dynamic" , job                                                                                                         ) ;
+			req->audit_stderr(                              job , { with_nl(r->submit_ancillary_attrs.s_exc_msg(true/*using_static*/))+msg_err->msg , msg_err->stderr } ) ;
+		}
 		CacheIdx cache_idx1 = 0 ;
 		if (!submit_ancillary_attrs.cache_name) { cache_hit_info = CacheHitInfo::NoCache    ; goto CacheDone ; }
 		if (!req->cache_method                ) { cache_hit_info = CacheHitInfo::NoDownload ; goto CacheDone ; }
@@ -1215,7 +1275,7 @@ namespace Engine {
 					::vector<Dep> ds ; ds.reserve(job_info.end.digest.deps.size()) ; for( auto& [dn,dd] : job_info.end.digest.deps ) ds.emplace_back( Node(New,dn) , dd ) ;
 					assign_deps(ds) ;
 				}
-				return { cache_hit_info!=CacheHitInfo::HitExhaustive/*maybe_new_deps*/ , cache_hit_info<=CacheHitInfo::Hit/*triggered*/ } ;
+				return cache_hit_info<=CacheHitInfo::Hit ? SubmitResult::Hit : SubmitResult::NewDeps ;
 			}
 		}
 	CacheDone :
@@ -1230,44 +1290,12 @@ namespace Engine {
 			msg_stderr = me ;
 			trace("no_rsrcs",ri) ;
 		}
-		if (+early_deps) {                                                  // fast path : no need to parse early_deps
-			::uset<Node> new_early_deps ;
-			for( auto& [dn,dd] : early_deps ) {
-				Node d { New , dn } ; d->set_buildable() ;
-				dd.dflags &= ~Dflag::Full ;
-				new_early_deps.insert(d) ;
-			}
-			if (+new_early_deps) {                                          // fast path : no need to parse deps
-				for( Dep const& d : deps ) {
-					if (!new_early_deps) break ;
-					new_early_deps.erase(d) ;
-				}
-				if (+new_early_deps) {
-					::vector<Dep>        new_deps  ;
-					::umap<Node,NodeIdx> seen_deps ;                        // map node to index in new_deps
-					trace("new_rsrcs_deps",new_early_deps) ;
-					for( auto& [dn,dd] : early_deps ) {
-						Node d { New , dn } ; d->set_buildable() ;
-						dd.dflags &= ~Dflag::Full ;
-						if (seen_deps.try_emplace(d,new_deps.size()).second) new_deps.emplace_back( d , dd ) ;
-					}
-					for( Dep const& d  : deps )                             // changing resources does not change job execution : keep old Full deps, as these are the ones that impact targets
-						if ( d.dflags[Dflag::Full] ) {
-							auto it_inserted = seen_deps.try_emplace(d,new_deps.size()) ;
-							if ( it_inserted.second ) new_deps.push_back(d) ;
-							else                      new_deps[it_inserted.first->second] |= d ;
-						}
-					assign_deps(new_deps) ;
-					status = Status::EarlyChkDeps ;
-					return { true/*maybe_new_deps*/ , false/*triggered*/ } ;
-				}
-			}
-		}
+		if ( Bool3 ok=_chk_early_deps(ri,/*inout*/early_deps,pressure) ; ok!=Yes ) return ok==No ? SubmitResult::NewDeps : SubmitResult::NotReady ;
 		if (+msg_stderr) {
 			req->audit_job   ( Color::Err , "failed" , job                                                                                                          ) ;
 			req->audit_stderr(                         job , { with_nl(r->submit_rsrcs_attrs.s_exc_msg(false/*using_static*/))+msg_stderr.msg , msg_stderr.stderr } ) ;
 			status = Status::EarlyError ;
-			return { false/*mabe_new_deps*/ , false/*triggered*/ } ;
+			return SubmitResult::Error ;
 		}
 		//
 		ri.inc_wait() ;                                                     // set before calling submit call back as in case of flash execution, we must be clean
@@ -1303,7 +1331,7 @@ namespace Engine {
 			req->audit_info( Color::Note , e , 1/*lvl*/   ) ;
 		} ;
 		trace("submitted",status,ri) ;
-		return { false/*maybe_new_deps*/ , true/*triggered*/ } ;
+		return SubmitResult::Submitted ;
 	}
 
 	void JobData::audit_end_special( Req req , SpecialStep step , Bool3 modified , Node node ) const {

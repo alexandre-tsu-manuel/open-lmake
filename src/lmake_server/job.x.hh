@@ -71,6 +71,18 @@ enum class SpecialStep : uint8_t { // ordered by increasing importance
 ,	Err
 } ;
 
+enum class SubmitResult : uint8_t { // result of submitting a plain job
+	NotReady                        // nothing done as some deps are missing on disk : wait for them if job is waiting, else restart analysis to ask for them
+,	NewDeps                         // not submitted, but deps have been updated : analyze them
+,	Error                           // not submitted, resources could not be computed
+,	Running                         // already running for another req
+,	Submitted                       // submitted to backend (job is in error if backend refused it)
+,	Hit                             // cache hit, if not exhaustive, there may be new deps
+//
+// aliases
+,	Triggered = Submitted           // >=Triggered means something happened because of this submission
+} ;
+
 namespace Engine {
 
 	struct SubmitInfo ;
@@ -558,8 +570,10 @@ namespace Engine {
 		void                                             _submit_codec   ( Req                             )       ;
 		void                                             _submit_req     ( Req                             )       ;
 		::pair<bool/*maybe_new_deps*/,bool/*triggered*/> _submit_special ( ReqInfo&                        )       ;
-		::pair<bool/*maybe_new_deps*/,bool/*triggered*/> _submit_plain   ( ReqInfo& , CoarseDelay pressure )       ;
+		SubmitResult                                     _submit_plain   ( ReqInfo& , CoarseDelay pressure )       ;
 		void                                             _do_set_pressure( ReqInfo& , CoarseDelay          ) const ;
+		//
+		Bool3/*ok*/ _chk_early_deps( ReqInfo& , ::vmap_s<DepDigest>&/*inout*/ early_deps , CoarseDelay pressure ) ;
 		// data
 		// START_OF_VERSIONING REPO
 		struct IfPlain {
