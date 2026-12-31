@@ -305,7 +305,7 @@ namespace Engine {
 	::umap<Node,JobData::Idx/*cnt*/> JobData::s_target_dirs       ;
 	::umap<Node,JobData::Idx/*cnt*/> JobData::s_hier_target_dirs  ;
 
-	::string JobData::unique_name() const {
+	::string JobData::unique_name(Crc cmd_crc) const {
 		Rule     r         = rule()                       ;
 		::string fn        = full_name()                  ; r->validate(fn) ;                                          // only name suffix is considered to make Rule
 		size_t   user_sz   = fn.size() - r->job_sfx_len() ;
@@ -320,7 +320,7 @@ namespace Engine {
 			FileNameIdx sz  = decode_int<FileNameIdx>(p) ; p += sizeof(FileNameIdx) ;
 			res << pos << '-' << sz << '+' ;
 		}
-		res << "rule-" << r->crc->cmd.hex() ;
+		res << "rule-" << (+cmd_crc?cmd_crc:r->crc->cmd).hex() ;
 		return res ;
 	}
 
@@ -1333,6 +1333,9 @@ namespace Engine {
 			status = Status::EarlyError ;
 			return SubmitResult::Error ;
 		}
+		//
+		if ( cache_idx1 && has_download(req->cache_method) && !req->options.flags[ReqFlag::NoIncremental] )
+			Cache::CacheServerSide::s_tab[cache_idx1-1].download_seeds(job) ;
 		//
 		ri.inc_wait() ;                                                     // set before calling submit call back as in case of flash execution, we must be clean
 		ri.set_step(Step::Queued,job) ;

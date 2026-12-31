@@ -488,7 +488,7 @@ namespace Engine {
 			else                      { res = full_name(                ) ; res.resize(res.find(RuleData::JobMrkr)) ; }           // heavier, but works without rule
 			return res ;
 		}
-		::string unique_name() const ;
+		::string unique_name(Hash::Crc cmd_crc={}) const ;                                                                        // use current cmd if no cmd_crc
 		//
 		ReqInfo const& c_req_info  ( Req                                        ) const ;
 		ReqInfo      & req_info    ( Req                                        ) const ;

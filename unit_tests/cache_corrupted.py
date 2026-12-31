@@ -75,6 +75,8 @@ else :
 		os.chdir(name)
 		print('src',file=open('src','w'))
 
+	def content(f) : return open(f).read()
+
 	files = [ f'{how}.{ext}' for how in ('empty','trunc','garbage') for ext in ('raw','lnk','zlib','zstd') ]
 
 	def corrupt(f) :
@@ -107,3 +109,13 @@ else :
 		corrupt(f)
 		ut.lmake( f , bad_cache_download=... , steady=... )
 		ut.lmake( f                                         )
+
+	# idem with incremental targets, which are needed to run job
+	for f in files :
+		if f.endswith('.lnk') : continue # link is always the same
+		repo(f+'.run')
+		ut.lmake( f+'.exe' , bad_cache_download=... , done=... , hit_done=... , hit_steady=... , new=1 )
+		corrupt(f)
+		print('corrupted',file=open('src','w'))
+		ut.lmake( f+'.exe' , changed=1 , done=2 )
+		assert content(f).endswith('corrupted\n')

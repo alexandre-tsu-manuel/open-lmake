@@ -74,17 +74,15 @@ namespace Cache {
 		} ;
 	}
 
-	CacheServerSide::DownloadDigest CacheServerSide::_lookup(Job job) {
-		Trace trace(CacheChnl,"_lookup",job) ;
-		// provide node actual crc as this is the hit criteria
+	CacheServerSide::DownloadDigest CacheServerSide::_lookup( Job job , ::vmap<Node,DepDigest> const& repo_deps , Crc cmd_crc ) {
+		Trace trace(CacheChnl,"_lookup",job,cmd_crc) ;
+		bool                              is_cur     = cmd_crc==job->rule()->crc->cmd ; // else look for a run with an old cmd, in that case _cjobs is not applicable
 		::vmap<StrId<CnodeIdx>,DepDigest> deps       ;
 		StrId<CjobIdx>                    job_str_id ;
-		if ( +job<_cjobs.size() && _cjobs[+job] ) job_str_id = {_cjobs[+job]      } ;
-		else                                      job_str_id = {job->unique_name()} ;
+		if ( is_cur && +job<_cjobs.size() && _cjobs[+job] ) job_str_id = {_cjobs[+job]             } ;
+		else                                                job_str_id = {job->unique_name(cmd_crc)} ;
 		//
-		for( Dep const& d : job->deps ) {
-			DepDigest dd = d ;
-			dd.set_crc(d->crc,d->ok()==No) ;
+		for( auto const& [d,dd] : repo_deps ) {
 			if ( +d<_cnodes.size() && _cnodes[+d] ) deps.emplace_back( _cnodes[+d] , dd ) ;
 			else                                    deps.emplace_back( d->name()   , dd ) ;
 		}
@@ -93,9 +91,9 @@ namespace Cache {
 		auto    reply   = _imsg.receive<CacheRpcReply>( _fd , Maybe/*once*/ ) ;
 		NodeIdx repo_i  = 0                                                   ;
 		NodeIdx cache_i = 0                                                   ;
-		if ( reply.job_id && job_str_id.is_name()) grow(_cjobs,+job) = reply.job_id ;
+		if ( is_cur && reply.job_id && job_str_id.is_name()) grow(_cjobs,+job) = reply.job_id ;
 		if (+reply.dep_ids)
-			for( Dep const& d : job->deps ) {
+			for( auto const& [d,_] : repo_deps ) {
 				SWEAR( repo_i<deps.size() , repo_i,deps.size() ) ;
 				if (deps[repo_i++].first.is_name()) {
 					SWEAR( cache_i<reply.dep_ids.size() , cache_i,reply.dep_ids.size() ) ;
@@ -106,14 +104,14 @@ namespace Cache {
 		trace("hit_info",reply.hit_info) ;
 		if (reply.hit_info>=CacheHitInfo::Miss) return {.hit_info=reply.hit_info} ;
 		//
-		::string  rf               = run_file( job_str_id.is_name()?job_str_id.name:job->unique_name() , reply.key , reply.key_is_last ) ;
+		::string  rf               = run_file( job_str_id.is_name()?job_str_id.name:job->unique_name(cmd_crc) , reply.key , reply.key_is_last ) ;
 		SyncGuard cache_sync_guard { _server_file_sync                                      }                                                   ;
 		AcFd      download_fd      { {_dir_fd,rf+"-data"} , {.sync_guard=&cache_sync_guard} }                                                   ; // open as soon as possible as entry could disappear
 		AcFd      info_fd          { {_dir_fd,rf+"-info"} , {.sync_guard=&cache_sync_guard} }                                                   ; // .
 		return { .hit_info=reply.hit_info , .job_info=deserialize<JobInfo>(info_fd.read()) , .data_fd=::move(download_fd) } ;
 	}
 
-	// write targets on disk and set their sig
+	// write targets on disk and set their sig, targets with an empty name are skipped
 	void CacheServerSide::_extract( AcFd&& fd , Zlvl zlvl , ::vmap_s<TargetDigest>&/*inout*/ targets , SyncGuard&/*inout*/ repo_sync_guard ) {
 		Trace trace(CacheChnl,"_extract",targets.size(),zlvl) ;
 		#if !HAS_ZLIB
@@ -136,15 +134,16 @@ namespace Cache {
 				::string const& tn    = entry.first            ;
 				FileTag         tag   = entry.second.sig.tag() ;
 				DiskSz          sz    = target_szs[ti]         ;
-				n_copied = ti+1 ;                                                              // this is a protection, so record n_copied *before* action occurs
+				if (!tn) { data_fd.receive_to( AcFd("/dev/null",{.flags=O_WRONLY}) , sz ) ; continue ; }
+				n_copied = ti+1 ;                                                                        // this is a protection, so record n_copied *before* action occurs
 				repo_sync_guard.change(tn) ;
 				trace("to",tag,sz,tn) ;
 				switch (tag) {
 					case FileTag::None :
-					case FileTag::Dir  : unlnk(tn,{.dir_ok=false}) ; break ;                   // if we do not want the target, avoid unlinking potentially existing sub-files
+					case FileTag::Dir  : unlnk(tn,{.dir_ok=false}) ; break ;                             // if we do not want the target, avoid unlinking potentially existing sub-files
 					case FileTag::Lnk  : {
 						throw_unless( sz<=PATH_MAX , "corrupted cache entry" ) ;
-						::string t = data_fd.read(sz) ;                                        // data_fd must be read once
+						::string t = data_fd.read(sz) ;                                                  // data_fd must be read once
 						try                     {                            sym_lnk(tn,t) ; }
 						catch (::string const&) { unlnk(tn,{.dir_ok=true}) ; sym_lnk(tn,t) ; }
 					} break ;
@@ -153,14 +152,14 @@ namespace Cache {
 					case FileTag::Reg   : {
 						AcFd                                  fd {       tn , { .flags=O_WRONLY|O_TRUNC|O_CREAT|O_NOFOLLOW , .mod=mode_t(tag==FileTag::Exe?0777:0666) , .err_ok=true } } ;
 						if (!fd) { unlnk(tn,{.dir_ok=true}) ; fd = AcFd( tn , { .flags=O_WRONLY|O_TRUNC|O_CREAT|O_NOFOLLOW , .mod=mode_t(tag==FileTag::Exe?0777:0666)                } ) ; }
-						data_fd.receive_to( fd , sz ) ;                                        // data_fd must be read once
+						data_fd.receive_to( fd , sz ) ;                                                  // data_fd must be read once
 					} break ;
-				DF}                                                                            // NO_COV
-				entry.second.sig = FileSig(tn) ;                                               // target digest is not stored in cache
+				DF}                                                                                      // NO_COV
+				entry.second.sig = FileSig(tn) ;                                                         // target digest is not stored in cache
 			}
 		} catch(::string const& e) {
 			trace("failed",e,n_copied) ;
-			for( NodeIdx ti : iota(n_copied) ) unlnk(targets[ti].first) ;                      // clean up partial job
+			for( NodeIdx ti : iota(n_copied) ) if (+targets[ti].first) unlnk(targets[ti].first) ;        // clean up partial job
 			trace("throw") ;
 			throw ;
 		}
@@ -169,7 +168,14 @@ namespace Cache {
 	// if !need_content, content may not be downloaded, in that case targets are recorded as if they had been downloaded then unlinked by user
 	CacheServerSide::DownloadDigest CacheServerSide::download( Job job , Rule::RuleMatch const& match , bool incremental_ok , bool need_content ) {
 		Trace trace(CacheChnl,"download",job,STR(incremental_ok),STR(need_content)) ;
-		DownloadDigest res             = _lookup(job) ;
+		// provide node actual crc as this is the hit criteria
+		::vmap<Node,DepDigest> deps ;
+		for( Dep const& d : job->deps ) {
+			DepDigest dd = d ;
+			dd.set_crc(d->crc,d->ok()==No) ;
+			deps.emplace_back(d,dd) ;
+		}
+		DownloadDigest res             = _lookup(job,deps,job->rule()->crc->cmd) ;
 		SyncGuard      repo_sync_guard { g_config->server_file_sync }            ;
 		//
 		if (res.hit_info<=CacheHitInfo::Hit) {                                                     // actually download targets
@@ -230,6 +236,69 @@ namespace Cache {
 			trace("done") ;
 		}
 		return res ;
+	}
+
+	// a status only hit leaves no file, download incremental targets just before running job so that it starts from them, best effort
+	void CacheServerSide::download_seeds(Job job) {
+		Trace trace(CacheChnl,"download_seeds",job) ;
+		auto status_only = [&](Node t) { return t->has_actual_job(job) && t->not_downloaded() ; } ;
+		if (::none_of(job->targets(),status_only)) return ;                                                        // fast path
+		try {
+			// job->deps may have been modified since last hit, use recorded ones (if last run is not a hit, they may be unsuitable for a lookup)
+			// end_date is recorded after digest, hence if it is present, digest is complete
+			JobInfo last = job.job_info() ; if ( last.start.pre_start.seq_id!=SeqId(-1) || !last.end.end_date ) return ;
+			last.chk() ;
+			//
+			NodeIdx                n_statics = 0 ;
+			::vmap<Node,DepDigest> deps      ;
+			for( auto& [dn,dd] : last.end.digest.deps ) {
+				if (!dd.is_crc) { throw_if( +dd.accesses() , "no crc for ",dn ) ; dd.set_crc(Crc::None,dd.err) ; } // as in commit
+				deps.emplace_back( Node(New,dn) , dd ) ;
+				n_statics += dd.dflags[Dflag::Static] ;
+			}
+			if (last.start.rule_crc_cmd==job->rule()->crc->cmd) {                                                  // cache server crashes if static deps are incoherent
+				for( Dep const& d : job->deps ) n_statics -= d.dflags[Dflag::Static] ;
+				throw_if( n_statics , "incoherent static deps" ) ;
+			}
+			DownloadDigest entry  = _lookup(job,deps,last.start.rule_crc_cmd) ; if (entry.hit_info>CacheHitInfo::Hit) return ;
+			JobDigest<>  & digest = entry.job_info.end.digest                 ;
+			if (digest.targets_crc!=last.end.digest.targets_crc) return ;                                          // entry has been replaced
+			//
+			SyncGuard repo_sync_guard { g_config->server_file_sync } ;
+			bool      found           = false                        ;
+			for( auto& [tn,td] : digest.targets ) {
+				Node    t       { New , tn }                                                           ; t->set_buildable() ;
+				FileSig sig     { tn , {.sync_guard=&repo_sync_guard} }                                ;
+				bool    is_side = !td.tflags[Tflag::Target]                                            ;
+				bool    is_old  = is_side && t->has_actual_job(job) && sig.exists() && sig==t->sig.sig ;
+				// any existing content is a legal starting point, but side targets of a previous run would not be coherent with downloaded official ones
+				if (
+					td.tflags[Tflag::Incremental]
+				&&	td.sig.tag()>=FileTag::Target
+				&&	!t->is_src_anti()
+				&&	!t->busy
+				&&	( is_side ? !t->has_actual_job() || t->has_actual_job(job) : status_only(t) )
+				&&	( is_old || sig.tag()==FileTag::None )
+				) {
+					if (is_old) unlnk(tn,{.sync_guard=&repo_sync_guard}) ;
+					found = true ;
+				} else {
+					tn.clear() ;
+				}
+			}
+			trace("found",STR(found)) ;
+			if (!found) return ;
+			//
+			_extract( ::move(entry.data_fd) , entry.job_info.start.start.zlvl , digest.targets , repo_sync_guard ) ;
+			for( auto const& [tn,td] : digest.targets ) {
+				if (!tn) continue ;
+				Node t { New , tn } ;
+				if ( !td.tflags[Tflag::Target] && td.crc!=t->crc ) t->polluted = Polluted::Job ;                   // as in end_analyze
+				t->set_crc_date( td.crc , {td.sig,New} ) ;
+				t->actual_job    = job       ;
+				t->actual_tflags = td.tflags ;
+			}
+		} catch (::string const& e) { trace("throw",e) ; }                                                         // start from scratch
 	}
 
 	void CacheServerSide::commit( Job job , CacheUploadKey upload_key , bool was_missing_audit , bool force , Crc targets_crc ) {

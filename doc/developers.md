@@ -208,6 +208,8 @@ we apply <https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines> to the b
 		- promised to user as described above
 		- or a dep of a job that must actually run
 		- or accessed by a function computing the `cache` attribute of a rule
+	- when a job must run after a cache hit, its incremental targets are downloaded first as they are its starting point
+		- unless they are up-to-date on disk or `lmake -I` is used
 	- if a job writes to a source, its targets are always downloaded, as no job can be remade later to get the content of a source
 - invariant: a target that has not been downloaded has a known crc, a sig reduced to its tag and no file on disk
 	- this is the same state as if it had been generated, then unlinked by user
