@@ -18,6 +18,7 @@ namespace Cache {
 			CacheHitInfo    hit_info         = {} ;
 			Engine::JobInfo job_info         = {} ;   // if hit_info< Miss
 			::string        file_actions_msg = {} ;   // if hit_info<=Hit
+			AcFd            data_fd          = {} ;   // if hit_info< Miss
 		} ;
 		// statics
 		static void s_config( ::vmap_s<::vmap_ss> const& caches ) ;
@@ -38,6 +39,9 @@ namespace Cache {
 		// data
 		::string repo_key ;
 	private :
+		DownloadDigest _lookup ( Engine::Job                                                                                   ) ;
+		void           _extract( AcFd&& , Zlvl , ::vmap_s<TargetDigest>&/*inout*/ targets , SyncGuard&/*inout*/ repo_sync_guard ) ;
+		//
 		ClientSockFd              _fd               ;
 		IMsgBuf                   _imsg             ;
 		AcFd                      _dir_fd           ;

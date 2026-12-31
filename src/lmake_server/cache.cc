@@ -74,8 +74,8 @@ namespace Cache {
 		} ;
 	}
 
-	CacheServerSide::DownloadDigest CacheServerSide::download( Job job , Rule::RuleMatch const& match , bool incremental_ok ) {
-		Trace trace(CacheChnl,"download",job,STR(incremental_ok)) ;
+	CacheServerSide::DownloadDigest CacheServerSide::_lookup(Job job) {
+		Trace trace(CacheChnl,"_lookup",job) ;
 		// provide node actual crc as this is the hit criteria
 		::vmap<StrId<CnodeIdx>,DepDigest> deps       ;
 		StrId<CjobIdx>                    job_str_id ;
@@ -106,71 +106,83 @@ namespace Cache {
 		trace("hit_info",reply.hit_info) ;
 		if (reply.hit_info>=CacheHitInfo::Miss) return {.hit_info=reply.hit_info} ;
 		//
-		::string       rf               = run_file( job_str_id.is_name()?job_str_id.name:job->unique_name() , reply.key , reply.key_is_last ) ;
-		SyncGuard      cache_sync_guard { _server_file_sync                                                         }                         ;
-		SyncGuard      repo_sync_guard  { g_config->server_file_sync                                                }                         ;
-		AcFd           download_fd      { {_dir_fd,rf+"-data"} , {.sync_guard=&cache_sync_guard}                    }                         ; // open as soon as possible as entry could disappear
-		AcFd           info_fd          { {_dir_fd,rf+"-info"} , {.sync_guard=&cache_sync_guard}                    }                         ; // .
-		DownloadDigest res              { .hit_info=reply.hit_info , .job_info=deserialize<JobInfo>(info_fd.read()) }                         ;
+		::string  rf               = run_file( job_str_id.is_name()?job_str_id.name:job->unique_name() , reply.key , reply.key_is_last ) ;
+		SyncGuard cache_sync_guard { _server_file_sync                                      }                                                   ;
+		AcFd      download_fd      { {_dir_fd,rf+"-data"} , {.sync_guard=&cache_sync_guard} }                                                   ; // open as soon as possible as entry could disappear
+		AcFd      info_fd          { {_dir_fd,rf+"-info"} , {.sync_guard=&cache_sync_guard} }                                                   ; // .
+		return { .hit_info=reply.hit_info , .job_info=deserialize<JobInfo>(info_fd.read()) , .data_fd=::move(download_fd) } ;
+	}
+
+	// write targets on disk and set their sig
+	void CacheServerSide::_extract( AcFd&& fd , Zlvl zlvl , ::vmap_s<TargetDigest>&/*inout*/ targets , SyncGuard&/*inout*/ repo_sync_guard ) {
+		Trace trace(CacheChnl,"_extract",targets.size(),zlvl) ;
+		#if !HAS_ZLIB
+			throw_if( zlvl.tag==ZlvlTag::Zlib , "cannot uncompress without zlib" ) ;
+		#endif
+		#if !HAS_ZSTD
+			throw_if( zlvl.tag==ZlvlTag::Zstd , "cannot uncompress without zstd" ) ;
+		#endif
 		//
-		if (res.hit_info<=CacheHitInfo::Hit) {                                                     // actually download targets
+		NodeIdx n_copied = 0 ;
+		try {
+			// header is sent by upload with OMsgBuf, but IMsgBuf does not support corrupted data
+			using     Hdr        = ::pair<MsgBuf::Len,::vector<DiskSz>>                      ;
+			size_t    hdr_sz     = serialize(Hdr(0,::vector<DiskSz>(targets.size()))).size() ;
+			auto      target_szs = deserialize<Hdr>(fd.read(hdr_sz)).second                  ; throw_unless( target_szs.size()==targets.size() , "corrupted cache entry" ) ;
+			InflateFd data_fd    { ::move(fd) , zlvl }                                       ;
+			//
+			for( NodeIdx ti : iota(targets.size()) ) {
+				auto&           entry = targets[ti]            ;
+				::string const& tn    = entry.first            ;
+				FileTag         tag   = entry.second.sig.tag() ;
+				DiskSz          sz    = target_szs[ti]         ;
+				n_copied = ti+1 ;                                                              // this is a protection, so record n_copied *before* action occurs
+				repo_sync_guard.change(tn) ;
+				trace("to",tag,sz,tn) ;
+				switch (tag) {
+					case FileTag::None :
+					case FileTag::Dir  : unlnk(tn,{.dir_ok=false}) ; break ;                   // if we do not want the target, avoid unlinking potentially existing sub-files
+					case FileTag::Lnk  : {
+						throw_unless( sz<=PATH_MAX , "corrupted cache entry" ) ;
+						::string t = data_fd.read(sz) ;                                        // data_fd must be read once
+						try                     {                            sym_lnk(tn,t) ; }
+						catch (::string const&) { unlnk(tn,{.dir_ok=true}) ; sym_lnk(tn,t) ; }
+					} break ;
+					case FileTag::Empty :
+					case FileTag::Exe   :
+					case FileTag::Reg   : {
+						AcFd                                  fd {       tn , { .flags=O_WRONLY|O_TRUNC|O_CREAT|O_NOFOLLOW , .mod=mode_t(tag==FileTag::Exe?0777:0666) , .err_ok=true } } ;
+						if (!fd) { unlnk(tn,{.dir_ok=true}) ; fd = AcFd( tn , { .flags=O_WRONLY|O_TRUNC|O_CREAT|O_NOFOLLOW , .mod=mode_t(tag==FileTag::Exe?0777:0666)                } ) ; }
+						data_fd.receive_to( fd , sz ) ;                                        // data_fd must be read once
+					} break ;
+				DF}                                                                            // NO_COV
+				entry.second.sig = FileSig(tn) ;                                               // target digest is not stored in cache
+			}
+		} catch(::string const& e) {
+			trace("failed",e,n_copied) ;
+			for( NodeIdx ti : iota(n_copied) ) unlnk(targets[ti].first) ;                      // clean up partial job
+			trace("throw") ;
+			throw ;
+		}
+	}
+
+	CacheServerSide::DownloadDigest CacheServerSide::download( Job job , Rule::RuleMatch const& match , bool incremental_ok ) {
+		Trace trace(CacheChnl,"download",job,STR(incremental_ok)) ;
+		DownloadDigest res             = _lookup(job)                 ;
+		SyncGuard      repo_sync_guard { g_config->server_file_sync } ;
+		//
+		if (res.hit_info<=CacheHitInfo::Hit) {                                   // actually download targets
 			Zlvl zlvl = res.job_info.start.start.zlvl ;
-			#if !HAS_ZLIB
-				throw_if( zlvl.tag==ZlvlTag::Zlib , "cannot uncompress without zlib" ) ;
-			#endif
-			#if !HAS_ZSTD
-				throw_if( zlvl.tag==ZlvlTag::Zstd , "cannot uncompress without zstd" ) ;
-			#endif
 			//
 			JobEndRpcReq          & end      = res.job_info.end ;
 			JobDigest<>           & digest   = end.digest       ; throw_if( digest.incremental && !incremental_ok , "cached job was incremental while a non-incremental build was asked" ) ;
 			::vmap_s<TargetDigest>& targets  = digest.targets   ;
-			NodeIdx                 n_copied = 0                ;
 			::vmap_s<FileAction>    actions  ;                    for( auto [t,a] : job->pre_actions(match,true/*no_incremental*/) ) actions.emplace_back( t->name() , a ) ;
 			//
 			trace("download",targets.size(),zlvl) ;
 			res.file_actions_msg = do_file_actions( /*out*/::ref(::vector_s())/*unlnks*/ , /*out*/::ref(false)/*incremental*/ , ::move(actions) , &repo_sync_guard ) ;
-			try {
-				// header is sent by upload with OMsgBuf, but IMsgBuf does not support corrupted data
-				using     Hdr        = ::pair<MsgBuf::Len,::vector<DiskSz>>                      ;
-				size_t    hdr_sz     = serialize(Hdr(0,::vector<DiskSz>(targets.size()))).size() ;
-				auto      target_szs = deserialize<Hdr>(download_fd.read(hdr_sz)).second         ; throw_unless( target_szs.size()==targets.size() , "corrupted cache entry" ) ;
-				InflateFd data_fd    { ::move(download_fd) , zlvl }                              ;
-				//
-				for( NodeIdx ti : iota(targets.size()) ) {
-					auto&           entry = targets[ti]            ;
-					::string const& tn    = entry.first            ;
-					FileTag         tag   = entry.second.sig.tag() ;
-					DiskSz          sz    = target_szs[ti]         ;
-					n_copied = ti+1 ;                                                              // this is a protection, so record n_copied *before* action occurs
-					repo_sync_guard.change(tn) ;
-					trace("to",tag,sz,tn) ;
-					switch (tag) {
-						case FileTag::None :
-						case FileTag::Dir  : unlnk(tn,{.dir_ok=false}) ; break ;                   // if we do not want the target, avoid unlinking potentially existing sub-files
-						case FileTag::Lnk  : {
-							throw_unless( sz<=PATH_MAX , "corrupted cache entry" ) ;
-							::string t = data_fd.read(sz) ;                                        // data_fd must be read once
-							try                     {                            sym_lnk(tn,t) ; }
-							catch (::string const&) { unlnk(tn,{.dir_ok=true}) ; sym_lnk(tn,t) ; }
-						} break ;
-						case FileTag::Empty :
-						case FileTag::Exe   :
-						case FileTag::Reg   : {
-							AcFd                                  fd {       tn , { .flags=O_WRONLY|O_TRUNC|O_CREAT|O_NOFOLLOW , .mod=mode_t(tag==FileTag::Exe?0777:0666) , .err_ok=true } } ;
-							if (!fd) { unlnk(tn,{.dir_ok=true}) ; fd = AcFd( tn , { .flags=O_WRONLY|O_TRUNC|O_CREAT|O_NOFOLLOW , .mod=mode_t(tag==FileTag::Exe?0777:0666)                } ) ; }
-							data_fd.receive_to( fd , sz ) ;                                        // data_fd must be read once
-						} break ;
-					DF}                                                                            // NO_COV
-					entry.second.sig = FileSig(tn) ;                                               // target digest is not stored in cache
-				}
-			} catch(::string const& e) {
-				trace("failed",e,n_copied) ;
-				for( NodeIdx ti : iota(n_copied) ) unlnk(targets[ti].first) ;                      // clean up partial job
-				trace("throw") ;
-				throw ;
-			}
-			end.end_date = New ;                                                                   // date must be after files are copied
+			_extract( ::move(res.data_fd) , zlvl , targets , repo_sync_guard ) ;
+			end.end_date = New ;                                                 // date must be after files are copied
 			trace("done") ;
 		}
 		return res ;
